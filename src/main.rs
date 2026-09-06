@@ -1,56 +1,6 @@
 use sgp4::{Constants, Elements, MinutesSinceEpoch};
 
-// #[derive(Debug)]
-// struct Satellite {
-//     name: String,
-//     norad_id: u32,
-//     orbit_type: String,
-//     last_seen: String
-// }
-
 fn main() {
-    // let iss = Satellite {
-    //     name: String::from("ISS (ZARYA)"),
-    //     norad_id: 25544,
-    //     orbit_type: String::from("LEO"),
-    //     last_seen: String::from("2026-09-05")
-    // };
-
-    // println!("{:?}", iss);
-
-    let tle_line0 = "ISS (ZARYA)";
-    let tle_line1 = "1 25544U 98067A   08264.51782528 -.00002182  00000-0 -11606-4 0  2927";
-    let tle_line2 = "2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537";
-
-    match Elements::from_tle(
-        Some(tle_line0.to_owned()),
-        tle_line1.as_bytes(),
-        tle_line2.as_bytes(),
-    ) {
-        Ok(elements) => {
-            // println!("Name: {:?}", elements.object_name);
-            // println!("Inclination (deg): {}", elements.inclination);
-            // println!("Eccentricity: {}", elements.eccentricity);
-            // println!("Mean motion (revs/day): {}", elements.mean_motion);
-            // println!("RAAN: {}", elements.right_ascension);
-            // println!("Argument of perigee: {}", elements.argument_of_perigee);
-            // println!("Mean anomaly: {}", elements.mean_anomaly);
-            println!("Epoch old: {:?}", elements.epoch());
-
-            // gets sll the constants need for SGP4 propagations calculations
-            let constants = Constants::from_elements(&elements).unwrap();
-
-            // for i in (0..=180).step_by(30) {
-            //     let prediction = constants.propagate(MinutesSinceEpoch(i as f64)).unwrap();
-            //     println!("Postion (km): {:?}", prediction.position);
-            //     println!("Velocity (km/s): {:?}", prediction.velocity);
-            // }
-        }
-        Err(err) => {
-            eprintln!("Failed to parse TLE: {err:?}");
-        }
-    }
-
     fn eci_to_lat_lon_alt(position: [f64; 3]) -> (f64, f64, f64) {
         let (x, y, z) = (position[0], position[1], position[2]);
         let r = (x * x + y * y + z * z).sqrt(); // Distance form earth's center
@@ -63,34 +13,65 @@ fn main() {
         (lat, lon, alt)
     }
 
-    let url = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE";
+    fn distace_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
+        let dx = pos_b[0] - pos_a[0];
+        let dy = pos_b[1] - pos_a[1];
+        let dz = pos_b[2] - pos_a[2];
 
-    let body = reqwest::blocking::get(url)
-        .expect("request failed")
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+
+    let obj1_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=33591&FORMAT=TLE")
+        .expect("Could not reach URL")
         .text()
-        .expect("failed to read response received");
+        .expect("Failed to read the data");
 
-    let lines: Vec<&str> = body.lines().collect();
-    // line[0] = name; line[1] = line1; line[2] = line2
+    let obj2_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE")
+        .expect("Could not reach URL")
+        .text()
+        .expect("Failed to read the data");;
 
-    let elements = Elements::from_tle(
-        Some(lines[0].trim().to_owned()),
-        lines[1].as_bytes(),
-        lines[2].as_bytes(),
-    )
-    .unwrap();
+    let obj1_lines: Vec<&str> = obj1_url.lines().collect();
+    let obj2_lines: Vec<&str> = obj2_url.lines().collect();
 
-    println!("Fetched: {:?}", elements.object_name);
-    println!("Epoch: {:?}", elements.epoch());
+    let obj1_elements = Elements::from_tle(
+        Some(obj1_lines[0].trim().to_owned()), 
+        obj1_lines[1].as_bytes(), 
+        obj1_lines[2].as_bytes()
+    ).unwrap();
 
-    let consts = Constants::from_elements(&elements).unwrap();
+    let obj2_elements = Elements::from_tle(
+        Some(obj2_lines[0].trim().to_owned()), 
+        obj2_lines[1].as_bytes(), 
+        obj2_lines[2].as_bytes()
+    ).unwrap();
 
-    // calculation ignores Earth's rotation since the TLE epoch, so it's not a true "ground track" longitude
-    for i in (0..=180).step_by(10) {
-        let prediction = consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
-        println!("Postion (km): {:?}", prediction.position);
-        let (lat, lon, alt) = eci_to_lat_lon_alt(prediction.position);
-        println!("Lat: {:.6}, Lon: {:.6}, Alt: {:.2} km", lat, lon, alt);
-        println!("Velocity (km/s): {:?}", prediction.velocity);
+    println!("Object 1: {:?}", obj1_elements.object_name);
+    println!("Epoch: {:?}", obj1_elements.epoch());
+
+    println!("Object 2: {:?}", obj2_elements.object_name);
+    println!("Epoch: {:?}", obj2_elements.epoch());
+
+    let obj1_consts = Constants::from_elements(&obj1_elements).unwrap();
+    let obj2_consts = Constants::from_elements(&obj2_elements).unwrap();
+
+    for i in (0..1440).step_by(5) {
+        let obj1_predection = obj1_consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
+
+        let obj2_predection = obj2_consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
+
+        let distance = distace_km(
+            obj1_predection.position, 
+            obj2_predection.position
+        );
+
+        println!(
+            "t = {:.4} minutes | distace = {:.2} km", 
+            i, distance
+        );
+
+        if 50.0 >= distance {
+            println!("Close approach detected at t = {} minutes | {:.2} km", i, distance);
+        }
     }
 }
