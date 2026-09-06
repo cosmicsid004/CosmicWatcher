@@ -1,0 +1,14 @@
+What are TLE ? 
+A two line text format of satellite orbit snapsnot useing which we can predict the later position of satellite.
+
+ISS (ZARYA)
+1 25544U 98067A   24270.51782528  .00016717  00000-0  10270-3 0  9994
+2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.50377579359999
+
+Line 0: just the name
+Inclination: Tilt of the orbit plane vs the equator (0° = equatorial, 90° = pole-to-pole)
+Right ascension of ascending node (RAAN): Where the orbit crosses the equator going north — think of it as "which way the orbit plane is rotated" around Earth's axis
+Eccentricity: How stretched/oval the orbit is (0 = perfect circle, closer to 1 = very elongated)
+Argument of perigee: Where in the orbit the satellite is closest to Earth, relative to where it crosses the equator
+Mean anomaly: Where the satellite currently is along its orbit path at the TLE's timestamp
+Mean motion: How many orbits it completes per day (tells you roughly how high/fast it is)
