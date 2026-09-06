@@ -1,0 +1,9 @@
+Propogations
+
+Take those elements from TLS and ask "given this orbit, where is the satellite at time T?" that's what SGP4 answers.
+
+What SGP4 acutally do ?
+The TLE is like a fingerprint of the satellite at a given instant (the "epoch": the timestamp embedded in the TLE itself). SGP4 takes it and mathematically rolls the satellite backward or farward in time.
+
+It gives you back a position and velocity in 3D space. That's it. We're not opening that box.
+The output is in ECI coordinates (Earth-Centered Inertial) - X/Y/Z in kilometers, measured from Earth's center, in a frame that doesn't rotate with the Earth.
