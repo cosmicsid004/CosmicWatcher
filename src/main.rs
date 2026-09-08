@@ -21,25 +21,61 @@ fn main() {
         (dx * dx + dy * dy + dz * dz).sqrt()
     }
 
-    let obj1_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=33591&FORMAT=TLE")
+    fn find_closet_in_window(
+        obj1_consts: &sgp4::Constants,
+        obj2_consts: &sgp4::Constants,
+        center_minute: f64,
+        window_minutes: f64,
+        step_seconds: f64
+    ) -> (f64, f64) {
+        let mut best_distance = f64::MAX;
+        let mut best_time = center_minute;
+
+        let step_minute = step_seconds / 60.0;
+        let mut t = center_minute - window_minutes; // how before center_minute
+        let end = center_minute + window_minutes; // how after center_minute
+
+        while t <= end {
+            let p1 = obj1_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
+            let p2 = obj2_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
+
+            let dx = p2.position[0] - p1.position[0];
+            let dy = p2.position[1] - p1.position[1];
+            let dz = p2.position[2] - p1.position[2];
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+
+            if d < best_distance {
+                best_distance = d;
+                best_time = t;
+            }
+
+            t += step_minute;
+        }
+
+        (best_distance, best_time)
+    }
+
+    let obj1_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE")
         .expect("Could not reach URL")
         .text()
         .expect("Failed to read the data");
 
-    let obj2_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE")
+    let obj2_url = reqwest::blocking::get("https://celestrak.org/NORAD/elements/gp.php?CATNR=43013&FORMAT=TLE")
         .expect("Could not reach URL")
         .text()
-        .expect("Failed to read the data");;
+        .expect("Failed to read the data");
 
     let obj1_lines: Vec<&str> = obj1_url.lines().collect();
     let obj2_lines: Vec<&str> = obj2_url.lines().collect();
 
+    // This parses the raw TLE text into an Elements structure.
     let obj1_elements = Elements::from_tle(
         Some(obj1_lines[0].trim().to_owned()), 
         obj1_lines[1].as_bytes(), 
         obj1_lines[2].as_bytes()
     ).unwrap();
 
+    // This parses the raw TLE text into an Elements structure.
     let obj2_elements = Elements::from_tle(
         Some(obj2_lines[0].trim().to_owned()), 
         obj2_lines[1].as_bytes(), 
@@ -52,8 +88,11 @@ fn main() {
     println!("Object 2: {:?}", obj2_elements.object_name);
     println!("Epoch: {:?}", obj2_elements.epoch());
 
+    // It takes the already-parsed Elements and prepares the constants required by the SGP4 propagator.
     let obj1_consts = Constants::from_elements(&obj1_elements).unwrap();
     let obj2_consts = Constants::from_elements(&obj2_elements).unwrap();
+
+    let mut alerts: Vec<(String, String, f64, f64)> = Vec::new();
 
     for i in (0..1440).step_by(5) {
         let obj1_predection = obj1_consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
@@ -70,8 +109,35 @@ fn main() {
             i, distance
         );
 
-        if 50.0 >= distance {
-            println!("Close approach detected at t = {} minutes | {:.2} km", i, distance);
+        if distance < 100.0 {
+            let center_minute = i as f64;
+            let window_minutes = 3.0;
+            let step_seconds = 5.0;
+
+            let (best_dis, best_time) = find_closet_in_window(
+                &obj1_consts, 
+                &obj2_consts, 
+                center_minute, 
+                window_minutes, 
+                step_seconds
+            );
+
+            println!("Close approach detected at t = {} minutes | {:.2} km", best_time, best_dis);
+
+            // storeing refined result 
+            alerts.push((
+                obj1_elements.object_name.clone().unwrap_or("Unknown".to_string()),
+                obj2_elements.object_name.clone().unwrap_or("Unknown".to_string()),
+                best_dis,
+                best_time
+            ));
         }
+    }
+
+    for (sat_a, sat_b, distance, time) in &alerts {
+        println!(
+            "{} <-> {} | closest distace: {:.2} km | time: {:.2} minutes",
+            sat_a, sat_b, distance, time
+        );
     }
 }
