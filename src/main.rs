@@ -90,19 +90,24 @@ fn upsert_alert(
     }
 }
 
-fn main() {
-    let obj1_url = reqwest::blocking::get(
+#[tokio::main]
+async fn main() {
+    let obj1_url = reqwest::get(
         "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE",
     )
+    .await
     .expect("Could not reach URL")
     .text()
+    .await
     .expect("Failed to read the data");
 
-    let obj2_url = reqwest::blocking::get(
+    let obj2_url = reqwest::get(
         "https://celestrak.org/NORAD/elements/gp.php?CATNR=43013&FORMAT=TLE",
     )
+    .await
     .expect("Could not reach URL")
     .text()
+    .await
     .expect("Failed to read the data");
 
     let obj1_lines: Vec<&str> = obj1_url.lines().collect();
