@@ -15,6 +15,9 @@ pub struct TrackerApp {
 
     // The runtime field holds a persistent tokio executor that lives as long as the app does
     pub runtime: tokio::runtime::Runtime,
+
+    // we can't have window object so we have a variable cheecking if something is selected
+    pub selected_satellite_index: Option<usize>
 }
 
 impl eframe::App for TrackerApp {
@@ -90,6 +93,21 @@ impl eframe::App for TrackerApp {
             }
         });
 
+        // Detail view bottom strip
+        egui::Panel::bottom("detail_panel").show(ui, |ui| {
+            if let Some(index) = self.selected_satellite_index {
+                if let Some(sat) = self.satellites.get(index) {
+                    ui.heading(format!("Details: {}", sat.name));
+                    ui.label(format!("Orbit Type: {}", sat.orbit_type));
+                    ui.label(format!("Last Seen: {}", sat.last_seen));
+
+                    ui.label("Status: Predicted"); // hardcoded for now 
+                }
+            } else {
+                ui.label("Select a satellite to see details.");
+            }
+        });
+
         // Central panel must come after the other panels.
         egui::CentralPanel::default().show(ui, |ui| {
             TableBuilder::new(ui)
@@ -110,10 +128,12 @@ impl eframe::App for TrackerApp {
                     });
                 })
                 .body(|mut body| {
-                    for sat in &self.satellites {
+                    for (index, sat) in self.satellites.iter().enumerate() {
                         body.row(18.0, |mut row| {
                             row.col(|ui| {
-                                ui.label(&sat.name);
+                                if ui.selectable_label(self.selected_satellite_index == Some(index), &sat.name).clicked() {
+                                    self.selected_satellite_index = Some(index);
+                                }
                             });
 
                             row.col(|ui| {
@@ -158,6 +178,7 @@ fn main() -> eframe::Result<()> {
         loading: false,
         pending_receiver: None,
         runtime: tokio::runtime::Runtime::new().unwrap(),
+        selected_satellite_index: None
     };
 
     eframe::run_native(
