@@ -1,3 +1,5 @@
+use sgp4::Elements;
+
 // lib
 pub struct Satellite {
     pub name: String,
@@ -127,9 +129,33 @@ pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, St
         return Err("No matching satellite found".to_string());
     }
 
+    let elements = Elements::from_tle(
+        Some(lines[0].trim().to_owned()), 
+        lines[1].as_bytes(),
+        lines[2].as_bytes(), 
+    ).map_err(|e| format!("{:?}", e))?;
+
     Ok(Satellite {
         name: lines[0].trim().to_string(),
-        orbit_type: "LEO".to_string(),
-        last_seen: "just now".to_string(),
+        // mean_motion on line 2 of the TLE data, at columns 53–63 (1-based).
+        orbit_type: classify_orbit(lines[2][52..63].trim().parse().map_err(|_| "Invalid".to_string())?),
+        last_seen: format_epoch(&elements),
     })
+}
+
+pub fn classify_orbit(mean_motion: f64) -> String {
+    let period_minutes = 1440.0 / mean_motion;
+
+    if period_minutes < 128.0 {
+        "LEO".to_string()
+    } else if period_minutes < 1400.0 {
+        "MEO".to_string()
+    } else {
+        "GEO".to_string()
+    }
+}
+
+// elements.datetime gives the parsed epoch as a proper date/time type
+pub fn format_epoch(elements: &sgp4::Elements) -> String {
+    format!("{}", elements.datetime)
 }
