@@ -1,211 +1,168 @@
-use sgp4::{Constants, Elements, MinutesSinceEpoch};
+// main
 
-fn eci_to_lat_lon_alt(position: [f64; 3]) -> (f64, f64, f64) {
-    let (x, y, z) = (position[0], position[1], position[2]);
-    let r = (x * x + y * y + z * z).sqrt(); // Distance form earth's center
+use eframe::egui;
+use egui_extras::{Column, TableBuilder};
 
-    let lon = y.atan2(x).to_degrees();
-    let lat = (z / r).asin().to_degrees();
-    let earth_radius_km = 6378.0;
-    let alt = r - earth_radius_km;
+use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async};
 
-    (lat, lon, alt)
+pub struct TrackerApp {
+    pub satellites: Vec<Satellite>,
+    pub alerts: Vec<ConjunctionAlert>,
+    pub search_input: String,
+    pub last_error: Option<String>,
+    pub loading: bool,
+    pub pending_receiver: Option<std::sync::mpsc::Receiver<Result<Satellite, String>>>,
+
+    // The runtime field holds a persistent tokio executor that lives as long as the app does
+    pub runtime: tokio::runtime::Runtime,
 }
 
-fn distace_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
-    let dx = pos_b[0] - pos_a[0];
-    let dy = pos_b[1] - pos_a[1];
-    let dz = pos_b[2] - pos_a[2];
+impl eframe::App for TrackerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Top search panel.
+        egui::Panel::top("search_panel").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.search_input);
 
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
+                if ui.button("Add").clicked()
+                    && !self.loading
+                    && !self.search_input.trim().is_empty()
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
 
-fn find_closet_in_window(
-    obj1_consts: &sgp4::Constants,
-    obj2_consts: &sgp4::Constants,
-    center_minute: f64,
-    window_minutes: f64,
-    step_seconds: f64,
-) -> (f64, f64) {
-    let mut best_distance = f64::MAX;
-    let mut best_time = center_minute;
+                    self.pending_receiver = Some(rx); // listning end 
+                    self.loading = true;
+                    self.last_error = None;
 
-    let step_minute = step_seconds / 60.0;
-    let mut t = center_minute - window_minutes; // how before center_minute
-    let end = center_minute + window_minutes; // how after center_minute
+                    let name = self.search_input.clone();
 
-    while t <= end {
-        let p1 = obj1_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
-        let p2 = obj2_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
+                    self.runtime.spawn(async move {
+                        let result = fetch_satellite_by_name_async(name).await;
+                        let _ = tx.send(result); // put the result in the pipe once its fetched
+                    });
+                }
 
-        let dx = p2.position[0] - p1.position[0];
-        let dy = p2.position[1] - p1.position[1];
-        let dz = p2.position[2] - p1.position[2];
-        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+                if self.loading {
+                    ui.label("Fetching...");
+                }
 
-        if d < best_distance {
-            best_distance = d;
-            best_time = t;
-        }
+                if let Some(err) = &self.last_error {
+                    ui.colored_label(egui::Color32::RED, err);
+                }
+            });
+        });
 
-        t += step_minute;
-    }
+        // Non-blocking check for the background task.
+        if let Some(rx) = &self.pending_receiver {
+            // checks if something is arrived
+            if let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(sat) => {
+                        self.satellites.push(sat);
+                        self.last_error = None;
+                    }
+                    Err(e) => {
+                        self.last_error = Some(e);
+                    }
+                }
 
-    (best_distance, best_time)
-}
-
-fn find_existing_alert_index(
-    alerts: &Vec<(String, String, f64, f64)>,
-    set_a: &str,
-    set_b: &str,
-    time: f64,
-) -> Option<usize> {
-    for (index, (a, b, _dist, existing_time)) in alerts.iter().enumerate() {
-        if a == set_a && b == set_b && (existing_time - time).abs() < 10.0 {
-            return Some(index);
-        }
-    }
-    None
-}
-
-fn upsert_alert(
-    alerts: &mut Vec<(String, String, f64, f64)>,
-    set_a: String,
-    set_b: String,
-    distance: f64,
-    time: f64,
-) {
-    match find_existing_alert_index(alerts, &set_a, &set_b, time) {
-        Some(index) => {
-            // found an exixting alert for this event - inly overwrite when closer point is detected
-            if distance < alerts[index].2 {
-                // .2 is used to access the third elemnt in the tuple
-                alerts[index] = (set_a, set_b, distance, time);
+                self.loading = false;
+                self.pending_receiver = None;
+            } else {
+                // Ask egui to call ui() again so we can poll the receiver.
+                ui.ctx().request_repaint();
             }
         }
-        None => {
-            // no matching event nearby found - just add this its a new
-            alerts.push((set_a, set_b, distance, time));
-        }
+
+        // Side panel for alerts
+        egui::Panel::left("alerts_panel").show(ui, |ui| {
+            ui.heading("Conjection Alerts");
+
+            let mut sorted_alerts: Vec<&ConjunctionAlert> = self.alerts.iter().collect();
+            sorted_alerts.sort_by(|a, b| a.time_minutes.partial_cmp(&b.time_minutes).unwrap());
+
+            for alert in sorted_alerts {
+                ui.label(format!(
+                    "{} <-> {}\n{:.1} km at t = {:.1} min",
+                    alert.sat_a, alert.sat_b, alert.closest_distance_km, alert.time_minutes
+                ));
+                ui.separator();
+            }
+        });
+
+        // Central panel must come after the other panels.
+        egui::CentralPanel::default().show(ui, |ui| {
+            TableBuilder::new(ui)
+                .column(Column::auto())
+                .column(Column::auto())
+                .column(Column::auto())
+                .header(20.0, |mut header| {
+                    header.col(|ui| {
+                        ui.strong("Name");
+                    });
+
+                    header.col(|ui| {
+                        ui.strong("Orbit Type");
+                    });
+
+                    header.col(|ui| {
+                        ui.strong("Last Seen");
+                    });
+                })
+                .body(|mut body| {
+                    for sat in &self.satellites {
+                        body.row(18.0, |mut row| {
+                            row.col(|ui| {
+                                ui.label(&sat.name);
+                            });
+
+                            row.col(|ui| {
+                                ui.label(&sat.orbit_type);
+                            });
+
+                            row.col(|ui| {
+                                ui.label(&sat.last_seen);
+                            });
+                        });
+                    }
+                });
+        });
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let obj1_url = reqwest::get(
-        "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE",
+fn main() -> eframe::Result<()> {
+    let app = TrackerApp {
+        satellites: vec![/* ... */],
+        alerts: vec![
+            ConjunctionAlert {
+                sat_a: "ISS".to_string(),
+                sat_b: "NOAA 20".to_string(),
+                closest_distance_km: 4.2,
+                time_minutes: 300.0,
+            },
+            ConjunctionAlert {
+                sat_a: "ISS".to_string(),
+                sat_b: "HUBBLE".to_string(),
+                closest_distance_km: 45.0,
+                time_minutes: 60.0,
+            },
+            ConjunctionAlert {
+                sat_a: "NOAA 20".to_string(),
+                sat_b: "STARLINK-1".to_string(),
+                closest_distance_km: 12.0,
+                time_minutes: 900.0,
+            },
+        ],
+        search_input: String::new(),
+        last_error: None,
+        loading: false,
+        pending_receiver: None,
+        runtime: tokio::runtime::Runtime::new().unwrap(),
+    };
+
+    eframe::run_native(
+        "Satellite Conjunction Tracker",
+        eframe::NativeOptions::default(),
+        Box::new(|_cc| Ok(Box::new(app))),
     )
-    .await
-    .expect("Could not reach URL")
-    .text()
-    .await
-    .expect("Failed to read the data");
-
-    let obj2_url = reqwest::get(
-        "https://celestrak.org/NORAD/elements/gp.php?CATNR=43013&FORMAT=TLE",
-    )
-    .await
-    .expect("Could not reach URL")
-    .text()
-    .await
-    .expect("Failed to read the data");
-
-    let obj1_lines: Vec<&str> = obj1_url.lines().collect();
-    let obj2_lines: Vec<&str> = obj2_url.lines().collect();
-
-    // This parses the raw TLE text into an Elements structure.
-    let obj1_elements = Elements::from_tle(
-        Some(obj1_lines[0].trim().to_owned()),
-        obj1_lines[1].as_bytes(),
-        obj1_lines[2].as_bytes(),
-    )
-    .unwrap();
-
-    // This parses the raw TLE text into an Elements structure.
-    let obj2_elements = Elements::from_tle(
-        Some(obj2_lines[0].trim().to_owned()),
-        obj2_lines[1].as_bytes(),
-        obj2_lines[2].as_bytes(),
-    )
-    .unwrap();
-
-    println!("Object 1: {:?}", obj1_elements.object_name);
-    println!("Epoch: {:?}", obj1_elements.epoch());
-
-    println!("Object 2: {:?}", obj2_elements.object_name);
-    println!("Epoch: {:?}", obj2_elements.epoch());
-
-    // It takes the already-parsed Elements and prepares the constants required by the SGP4 propagator.
-    let obj1_consts = Constants::from_elements(&obj1_elements).unwrap();
-    let obj2_consts = Constants::from_elements(&obj2_elements).unwrap();
-
-    let mut alerts: Vec<(String, String, f64, f64)> = Vec::new();
-
-    for i in (0..1440).step_by(5) {
-        let obj1_predection = obj1_consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
-
-        let obj2_predection = obj2_consts.propagate(MinutesSinceEpoch(i as f64)).unwrap();
-
-        let distance = distace_km(obj1_predection.position, obj2_predection.position);
-
-        println!("t = {:.4} minutes | distace = {:.2} km", i, distance);
-
-        if distance < 100.0 {
-            let center_minute = i as f64;
-            let window_minutes = 3.0;
-            let step_seconds = 5.0;
-
-            let (best_dis, best_time) = find_closet_in_window(
-                &obj1_consts,
-                &obj2_consts,
-                center_minute,
-                window_minutes,
-                step_seconds,
-            );
-
-            println!(
-                "Close approach detected at t = {} minutes | {:.2} km",
-                best_time, best_dis
-            );
-
-            upsert_alert(
-                &mut alerts,
-                obj1_elements
-                    .object_name
-                    .clone()
-                    .unwrap_or("Unknown".to_string()),
-                obj2_elements
-                    .object_name
-                    .clone()
-                    .unwrap_or("Unknown".to_string()),
-                best_dis,
-                best_time,
-            );
-        }
-    }
-
-    for (sat_a, sat_b, distance, time) in &alerts {
-        println!(
-            "{} <-> {} | closest distace: {:.2} km | time: {:.2} minutes",
-            sat_a, sat_b, distance, time
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn distance_zero_for_identical_points() {
-        let p = [1000.0, 2000.0, 3000.0];
-        assert_eq!(distace_km(p, p), 0.0);
-    }
-
-    #[test]
-    fn distance_known_case() {
-        let a = [0.0, 0.0, 0.0];
-        let b = [3.0, 4.0, 0.0];
-        assert_eq!(distace_km(a, b), 5.0); // classic 3-4-5 triangle
-    }
 }

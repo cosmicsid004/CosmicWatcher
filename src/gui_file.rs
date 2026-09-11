@@ -17,31 +17,6 @@ struct TrackerApp {
     runtime: tokio::runtime::Runtime, // The runtime field holds a persistent tokio executor that lives as long as the app does
 }
 
-async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, String> {
-    let url = format!(
-        "https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE",
-        name.replace(' ', "%20")
-    );
-
-    let body = reqwest::get(url)
-        .await
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let lines: Vec<&str> = body.lines().collect();
-    if lines.len() < 3 {
-        return Err("No matching satellite found".to_string());
-    }
-
-    Ok(Satellite {
-        name: lines[0].trim().to_string(),
-        orbit_type: "LEO".to_string(),
-        last_seen: "just now".to_string(),
-    })
-}
-
 impl eframe::App for TrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Top search panel.
