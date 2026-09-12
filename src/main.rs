@@ -238,19 +238,66 @@ impl eframe::App for TrackerApp {
         });
 
         // Detail view bottom strip
-        egui::Panel::bottom("detail_panel").show(ui, |ui| {
-            if let Some(index) = self.selected_satellite_index {
-                if let Some(sat) = self.satellites.get(index) {
-                    ui.heading(format!("Details: {}", sat.name));
-                    ui.label(format!("Orbit Type: {}", sat.orbit_type));
-                    ui.label(format!("Last Seen: {}", sat.last_seen));
+        egui::Panel::bottom("detail_panel")
+            .frame(
+                egui::Frame::default()
+                    .inner_margin(egui::Margin::symmetric(20, 14))
+                    .fill(ui.visuals().faint_bg_color),
+            )
+            .show(ui, |ui| {
+                if let Some(index) = self.selected_satellite_index {
+                    if let Some(sat) = self.satellites.get(index) {
+                        ui.horizontal(|ui| {
+                            // Satellite name
+                            ui.vertical(|ui| {
+                                ui.label("SELECTED SATELLITE");
+                                ui.add_space(2.0);
+                                ui.heading(&sat.name);
+                            });
 
-                    ui.label("Status: Predicted"); // hardcoded for now 
+                            ui.add_space(40.0);
+
+                            // Orbit information
+                            ui.vertical(|ui| {
+                                ui.label("ORBIT TYPE");
+                                ui.add_space(2.0);
+                                ui.label(&sat.orbit_type);
+                            });
+
+                            ui.add_space(40.0);
+
+                            // Last seen information
+                            ui.vertical(|ui| {
+                                ui.label("LAST SEEN");
+                                ui.add_space(2.0);
+                                ui.label(&sat.last_seen);
+                            });
+
+                            // Push status to the right
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::Frame::group(ui.style())
+                                        .inner_margin(egui::Margin::symmetric(14, 8))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .show(ui, |ui| {
+                                            ui.vertical_centered(|ui| {
+                                                ui.label("STATUS");
+                                                ui.strong("Predicted");
+                                            });
+                                        });
+                                },
+                            );
+                        });
+                    }
+                } else {
+                    ui.vertical_centered(|ui| {
+                        ui.label("No satellite selected");
+                        ui.add_space(2.0);
+                        ui.label("Select a satellite from the table to view its details.");
+                    });
                 }
-            } else {
-                ui.label("Select a satellite to see details.");
-            }
-        });
+            });
 
         // Central panel must come after the other panels.
         egui::CentralPanel::default().show(ui, |ui| {
