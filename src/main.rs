@@ -254,7 +254,6 @@ impl eframe::App for TrackerApp {
 
         // Central panel must come after the other panels.
         egui::CentralPanel::default().show(ui, |ui| {
-
             // seperate cards for each elements
             ui.horizontal(|ui| {
                 let card_width = (ui.available_width() - 24.0) / 3.0;
@@ -293,47 +292,56 @@ impl eframe::App for TrackerApp {
 
             ui.add_space(16.0);
 
-            TableBuilder::new(ui)
-                .column(Column::auto())
-                .column(Column::auto())
-                .column(Column::auto())
-                .header(20.0, |mut header| {
-                    header.col(|ui| {
-                        ui.strong("Name");
-                    });
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::same(12))
+                .corner_radius(egui::CornerRadius::same(10))
+                .show(ui, |ui| {
+                    ui.heading("Tracked Satellites");
+                    ui.add_space(8.0);
 
-                    header.col(|ui| {
-                        ui.strong("Orbit Type");
-                    });
-
-                    header.col(|ui| {
-                        ui.strong("Last Seen");
-                    });
-                })
-                .body(|mut body| {
-                    for (index, sat) in self.satellites.iter().enumerate() {
-                        body.row(18.0, |mut row| {
-                            row.col(|ui| {
-                                if ui
-                                    .selectable_label(
-                                        self.selected_satellite_index == Some(index),
-                                        &sat.name,
-                                    )
-                                    .clicked()
-                                {
-                                    self.selected_satellite_index = Some(index);
-                                }
+                    TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::remainder().at_least(180.0))
+                        .column(Column::remainder().at_least(140.0))
+                        .column(Column::remainder().at_least(180.0))
+                        .header(32.0, |mut header| {
+                            header.col(|ui| {
+                                ui.strong("SATELLITE");
                             });
 
-                            row.col(|ui| {
-                                ui.label(&sat.orbit_type);
+                            header.col(|ui| {
+                                ui.strong("ORBIT TYPE");
                             });
 
-                            row.col(|ui| {
-                                ui.label(&sat.last_seen);
+                            header.col(|ui| {
+                                ui.strong("LAST SEEN");
                             });
+                        })
+                        .body(|mut body| {
+                            for (index, sat) in self.satellites.iter().enumerate() {
+                                let selected = self.selected_satellite_index == Some(index);
+
+                                body.row(34.0, |mut row| {
+                                    row.col(|ui| {
+                                        let response = ui.selectable_label(selected, &sat.name);
+
+                                        if response.clicked() {
+                                            self.selected_satellite_index = Some(index);
+                                        }
+                                    });
+
+                                    row.col(|ui| {
+                                        ui.label(&sat.orbit_type);
+                                    });
+
+                                    row.col(|ui| {
+                                        ui.label(&sat.last_seen);
+                                    });
+                                });
+                            }
                         });
-                    }
                 });
         });
     }
