@@ -108,38 +108,73 @@ impl eframe::App for TrackerApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut self.search_input);
+                    // Search bar
+                    let search_width = (ui.available_width() - 220.0).max(280.0);
 
-                    if ui.button("Add").clicked()
-                        && !self.loading
-                        && !self.search_input.trim().is_empty()
-                    {
-                        let (tx, rx) = std::sync::mpsc::channel();
+                    ui.add_sized(
+                        [search_width, 38.0],
+                        egui::TextEdit::singleline(&mut self.search_input)
+                            .hint_text("Search satellite...")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
 
-                        self.pending_receiver = Some(rx); // listning end 
-                        self.loading = true;
-                        self.last_error = None;
+                    ui.add_space(8.0);
 
-                        let name = self.search_input.clone();
+                    // Add button
+                    let add_enabled = !self.loading && !self.search_input.trim().is_empty();
 
-                        self.runtime.spawn(async move {
-                            let result = fetch_satellite_by_name_async(name).await;
-                            let _ = tx.send(result); // put the result in the pipe once its fetched
-                        });
-                    }
+                    ui.add_enabled_ui(add_enabled, |ui| {
+                        if ui
+                            .add_sized([70.0, 38.0], egui::Button::new("＋ Add"))
+                            .clicked()
+                        {
+                            let (tx, rx) = std::sync::mpsc::channel();
 
-                    if self.loading {
-                        ui.label("Fetching...");
-                    }
+                            self.pending_receiver = Some(rx);
+                            self.loading = true;
+                            self.last_error = None;
 
-                    if let Some(err) = &self.last_error {
-                        ui.colored_label(egui::Color32::RED, err);
-                    }
+                            let name = self.search_input.clone();
 
-                    if ui.button("Run Screening").clicked() && self.satellites.len() >= 2 {
-                        self.start_screening();
-                    }
+                            self.runtime.spawn(async move {
+                                let result = fetch_satellite_by_name_async(name).await;
+                                let _ = tx.send(result);
+                            });
+
+                            self.search_input.clear();
+                        }
+                    });
+
+                    ui.add_space(8.0);
+
+                    // Start Screening button
+                    let screening_enabled = !self.loading && self.satellites.len() >= 2;
+
+                    ui.add_enabled_ui(screening_enabled, |ui| {
+                        if ui
+                            .add_sized([140.0, 38.0], egui::Button::new("▶  Start Screening"))
+                            .clicked()
+                        {
+                            self.start_screening();
+                        }
+                    });
                 });
+
+                // Status / error area
+                if self.loading || self.last_error.is_some() {
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        if self.loading {
+                            ui.spinner();
+                            ui.label("Fetching satellite...");
+                        }
+
+                        if let Some(err) = &self.last_error {
+                            ui.colored_label(egui::Color32::RED, err);
+                        }
+                    });
+                }
             });
 
         // if self.screening_in_progress {
