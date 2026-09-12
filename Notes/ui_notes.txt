@@ -5,3 +5,5 @@ run_ui_native: it can't hold onto a proper struct with custom data long-term (it
 run_native + implementing the App trait is the "real" pattern we'll use from here on, since it cleanly separates your app's data (TrackerApp) from how it's drawn (the update method).
 
 CentralPanel must be last.
+
+egui gives you ctx.input(|i| i.time), a running clock in seconds since the app started, readable every frame.

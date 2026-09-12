@@ -24,10 +24,49 @@ pub struct TrackerApp {
 
     // to show progress while screening
     pub screening_in_progress: bool,
+
+    // to suto refresh
+    pub last_refresh_time: f64,
 }
 
 impl eframe::App for TrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let now = ui.ctx().input(|i| i.time);
+        let refresh_interval_seconds = 120.0; // 5 minutes
+
+        if now - self.last_refresh_time > refresh_interval_seconds
+            && !self.screening_in_progress
+            && self.satellites.len() >= 2
+        {
+            self.last_refresh_time = now;
+
+            println!("{}", self.last_refresh_time);
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending_screening_receiver = Some(rx);
+            self.screening_in_progress = true;
+
+            let names: Vec<String> = self.satellites.iter().map(|s| s.name.clone()).collect();
+
+            self.runtime.spawn(async move {
+                let mut all_alerts = Vec::new();
+
+                for i in 0..names.len() {
+                    for j in (i + 1)..names.len() {
+                        match screen_pair(names[i].clone(), names[j].clone()).await {
+                            Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
+                            Err(_) => {}
+                        }
+                    }
+                }
+
+                let _ = tx.send(Ok(all_alerts));
+            });
+        }
+
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+
         // Top search panel.
         egui::Panel::top("search_panel").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -211,6 +250,7 @@ fn main() -> eframe::Result<()> {
         selected_satellite_index: None,
         pending_screening_receiver: None,
         screening_in_progress: false,
+        last_refresh_time: 0.0,
     };
 
     eframe::run_native(

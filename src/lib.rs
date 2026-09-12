@@ -187,7 +187,7 @@ pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<C
 
         let distance = distace_km(pred_a.position, pred_b.position);
 
-        if distance < 10000.0 {
+        if distance < 100.0 {
             let (best_dis, best_time) = find_closet_in_window(&const_a, &const_b, i as f64, 3.0, 5.0);
             upsert_alert(&mut alerts, sat_a_name.clone(), sat_b_name.clone(), best_dis, best_time);
         }
