@@ -3,7 +3,7 @@
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 
-use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async};
+use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async, screen_pair};
 
 pub struct TrackerApp {
     pub satellites: Vec<Satellite>,
@@ -17,7 +17,13 @@ pub struct TrackerApp {
     pub runtime: tokio::runtime::Runtime,
 
     // we can't have window object so we have a variable cheecking if something is selected
-    pub selected_satellite_index: Option<usize>
+    pub selected_satellite_index: Option<usize>,
+
+    pub pending_screening_receiver:
+        Option<std::sync::mpsc::Receiver<Result<Vec<ConjunctionAlert>, String>>>,
+
+    // to show progress while screening
+    pub screening_in_progress: bool,
 }
 
 impl eframe::App for TrackerApp {
@@ -52,8 +58,45 @@ impl eframe::App for TrackerApp {
                 if let Some(err) = &self.last_error {
                     ui.colored_label(egui::Color32::RED, err);
                 }
+
+                if ui.button("Run Screening").clicked() && self.satellites.len() >= 2 {
+                    self.screening_in_progress = true;
+
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.pending_screening_receiver = Some(rx);
+
+                    let names: Vec<String> =
+                        self.satellites.iter().map(|s| s.name.clone()).collect();
+
+                    self.runtime.spawn(async move {
+                        let mut all_alerts = Vec::new();
+                        for i in 0..names.len() {
+                            for j in (i + 1)..names.len() {
+                                match screen_pair(names[i].clone(), names[j].clone()).await {
+                                    Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                        let _ = tx.send(Ok(all_alerts));
+                    });
+                }
             });
         });
+
+        if self.screening_in_progress {
+            ui.label("Screening for conjunctions");
+        }
+
+        if let Some(rx) = &self.pending_screening_receiver {
+            if let Ok(Ok(new_alerts)) = rx.try_recv() {
+                self.alerts = new_alerts;
+                self.pending_screening_receiver = None;
+                self.screening_in_progress = false;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
 
         // Non-blocking check for the background task.
         if let Some(rx) = &self.pending_receiver {
@@ -131,7 +174,13 @@ impl eframe::App for TrackerApp {
                     for (index, sat) in self.satellites.iter().enumerate() {
                         body.row(18.0, |mut row| {
                             row.col(|ui| {
-                                if ui.selectable_label(self.selected_satellite_index == Some(index), &sat.name).clicked() {
+                                if ui
+                                    .selectable_label(
+                                        self.selected_satellite_index == Some(index),
+                                        &sat.name,
+                                    )
+                                    .clicked()
+                                {
                                     self.selected_satellite_index = Some(index);
                                 }
                             });
@@ -153,32 +202,15 @@ impl eframe::App for TrackerApp {
 fn main() -> eframe::Result<()> {
     let app = TrackerApp {
         satellites: vec![/* ... */],
-        alerts: vec![
-            ConjunctionAlert {
-                sat_a: "ISS".to_string(),
-                sat_b: "NOAA 20".to_string(),
-                closest_distance_km: 4.2,
-                time_minutes: 300.0,
-            },
-            ConjunctionAlert {
-                sat_a: "ISS".to_string(),
-                sat_b: "HUBBLE".to_string(),
-                closest_distance_km: 45.0,
-                time_minutes: 60.0,
-            },
-            ConjunctionAlert {
-                sat_a: "NOAA 20".to_string(),
-                sat_b: "STARLINK-1".to_string(),
-                closest_distance_km: 12.0,
-                time_minutes: 900.0,
-            },
-        ],
+        alerts: Vec::new(),
         search_input: String::new(),
         last_error: None,
         loading: false,
         pending_receiver: None,
         runtime: tokio::runtime::Runtime::new().unwrap(),
-        selected_satellite_index: None
+        selected_satellite_index: None,
+        pending_screening_receiver: None,
+        screening_in_progress: false,
     };
 
     eframe::run_native(

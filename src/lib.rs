@@ -1,4 +1,4 @@
-use sgp4::Elements;
+use sgp4::{Constants, Elements, MinutesSinceEpoch};
 
 // lib
 pub struct Satellite {
@@ -137,8 +137,7 @@ pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, St
 
     Ok(Satellite {
         name: lines[0].trim().to_string(),
-        // mean_motion on line 2 of the TLE data, at columns 53–63 (1-based).
-        orbit_type: classify_orbit(lines[2][52..63].trim().parse().map_err(|_| "Invalid".to_string())?),
+        orbit_type: classify_orbit(elements.mean_motion),
         last_seen: format_epoch(&elements),
     })
 }
@@ -158,4 +157,41 @@ pub fn classify_orbit(mean_motion: f64) -> String {
 // elements.datetime gives the parsed epoch as a proper date/time type
 pub fn format_epoch(elements: &sgp4::Elements) -> String {
     format!("{}", elements.datetime)
+}
+
+pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<ConjunctionAlert>, String> {
+    // Fetch fretch TLEs
+    let url_a = format!("https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE", sat_a_name.replace(' ', "%20"));
+    let url_b = format!("https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE", sat_b_name.replace(' ', "%20"));
+
+    let body_a = reqwest::get(&url_a).await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
+    let body_b = reqwest::get(&url_b).await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
+
+    let lines_a: Vec<&str> = body_a.lines().collect();
+    let lines_b: Vec<&str> = body_b.lines().collect();
+    if lines_a.len() < 3 || lines_b.len() < 3 {
+        return Err(format!("Could not fetch TLEs for {} and/or {}", sat_a_name, sat_b_name));
+    }
+
+    let elements_a = Elements::from_tle(Some(lines_a[0].trim().to_owned()), lines_a[1].as_bytes(), lines_a[2].as_bytes()).map_err(|e| e.to_string())?;
+    let elements_b = Elements::from_tle(Some(lines_b[0].trim().to_owned()), lines_b[1].as_bytes(), lines_b[2].as_bytes()).map_err(|e| e.to_string())?;
+
+    let const_a = Constants::from_elements(&elements_a).map_err(|e| format!("{:?}", e))?;
+    let const_b = Constants::from_elements(&elements_b).map_err(|e| format!("{:?}", e))?;
+
+    let mut alerts: Vec<ConjunctionAlert> = Vec::new();
+
+    for i in (0..1440).step_by(5) {
+        let pred_a = const_a.propagate(MinutesSinceEpoch(i as f64)).map_err(|e| format!("{:?}", e))?;
+        let pred_b = const_b.propagate(MinutesSinceEpoch(i as f64)).map_err(|e| format!("{:?}", e))?;
+
+        let distance = distace_km(pred_a.position, pred_b.position);
+
+        if distance < 10000.0 {
+            let (best_dis, best_time) = find_closet_in_window(&const_a, &const_b, i as f64, 3.0, 5.0);
+            upsert_alert(&mut alerts, sat_a_name.clone(), sat_b_name.clone(), best_dis, best_time);
+        }
+    }
+
+    Ok(alerts)
 }
