@@ -192,50 +192,172 @@ impl eframe::App for TrackerApp {
         }
 
         // Side panel for alerts
-        egui::Panel::left("alerts_panel").show(ui, |ui| {
-            ui.heading("Conjunction Alerts");
+        egui::Panel::left("alerts_panel")
+            .resizable(true)
+            .default_size(360.0)
+            .min_size(320.0)
+            .max_size(500.0)
+            .frame(egui::Frame::default().inner_margin(egui::Margin::same(14)))
+            .show(ui, |ui| {
+                // ─────────────────────────────────────────────
+                // HEADER
+                // ─────────────────────────────────────────────
 
-            if let Some(t) = self.last_successful_screening {
-                ui.label(format!(
-                    "Last updated {:.0}s ago",
-                    ui.ctx().input(|i| i.time) - t
-                ));
-            } else {
-                ui.label("Not yet screened");
-            }
+                ui.heading("Conjunction Alerts");
 
-            if let Some(err) = &self.screening_error {
-                ui.colored_label(egui::Color32::RED, err);
-            }
+                ui.add_space(4.0);
 
-            if self.satellites.len() < 2 {
-                ui.label("Add at least 2 satellites to run screening.");
-            }
-
-            if let Some(err) = &self.last_error {
-                ui.colored_label(egui::Color32::RED, err);
-            }
-
-            if !self.failed_pairs.is_empty() {
-                ui.separator();
-                ui.colored_label(egui::Color32::RED, "Failed satellite pairs");
-
-                for pair in &self.failed_pairs {
-                    ui.label(format!("- {}", pair));
+                if let Some(t) = self.last_successful_screening {
+                    ui.small(format!(
+                        "Updated {:.0}s ago",
+                        ui.ctx().input(|i| i.time) - t
+                    ));
+                } else {
+                    ui.small("Not yet screened");
                 }
-            }
 
-            let mut sorted_alerts: Vec<&ConjunctionAlert> = self.alerts.iter().collect();
-            sorted_alerts.sort_by(|a, b| a.time_minutes.partial_cmp(&b.time_minutes).unwrap());
+                ui.add_space(12.0);
 
-            for alert in sorted_alerts {
-                ui.label(format!(
-                    "{} <-> {}\n{:.1} km at t = {:.1} min",
-                    alert.sat_a, alert.sat_b, alert.closest_distance_km, alert.time_minutes
-                ));
-                ui.separator();
-            }
-        });
+                // ─────────────────────────────────────────────
+                // ERRORS
+                // ─────────────────────────────────────────────
+
+                if let Some(err) = &self.screening_error {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.strong("Screening issue");
+                            ui.add_space(4.0);
+                            ui.label(err);
+                        });
+
+                    ui.add_space(8.0);
+                }
+
+                if let Some(err) = &self.last_error {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.strong("Data error");
+                            ui.add_space(4.0);
+                            ui.label(err);
+                        });
+
+                    ui.add_space(8.0);
+                }
+
+                if self.satellites.len() < 2 {
+                    ui.label("Add at least 2 satellites to run screening.");
+                    return;
+                }
+
+                // ─────────────────────────────────────────────
+                // FAILED PAIRS
+                // ─────────────────────────────────────────────
+
+                if !self.failed_pairs.is_empty() {
+                    ui.strong("Failed satellite pairs");
+                    ui.add_space(6.0);
+
+                    egui::ScrollArea::vertical()
+                        .max_height(100.0)
+                        .show(ui, |ui| {
+                            for pair in &self.failed_pairs {
+                                egui::Frame::group(ui.style())
+                                    .inner_margin(egui::Margin::same(8))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .show(ui, |ui| {
+                                        ui.label(pair);
+                                    });
+
+                                ui.add_space(5.0);
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+
+                // ─────────────────────────────────────────────
+                // ALERT SUMMARY
+                // ─────────────────────────────────────────────
+
+                let mut sorted_alerts: Vec<&ConjunctionAlert> = self.alerts.iter().collect();
+
+                sorted_alerts.sort_by(|a, b| a.time_minutes.partial_cmp(&b.time_minutes).unwrap());
+
+                if sorted_alerts.is_empty() {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(14))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.strong("No conjunctions");
+                                ui.add_space(4.0);
+                                ui.small("No potential conjunctions detected.");
+                            });
+                        });
+                } else {
+                    ui.label(format!(
+                        "{} potential conjunction{}",
+                        sorted_alerts.len(),
+                        if sorted_alerts.len() == 1 { "" } else { "s" }
+                    ));
+
+                    ui.add_space(8.0);
+
+                    // ─────────────────────────────────────────
+                    // SCROLLABLE ALERT LIST
+                    // ─────────────────────────────────────────
+
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for alert in sorted_alerts {
+                                egui::Frame::group(ui.style())
+                                    .inner_margin(egui::Margin::same(10))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .show(ui, |ui| {
+                                        // Satellite pair
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  ↔  {}",
+                                                alert.sat_a, alert.sat_b
+                                            ))
+                                            .strong(),
+                                        );
+
+                                        ui.add_space(8.0);
+
+                                        // Metrics
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.small("CLOSEST DISTANCE");
+                                                ui.add_space(2.0);
+                                                ui.label(format!(
+                                                    "{:.1} km",
+                                                    alert.closest_distance_km
+                                                ));
+                                            });
+
+                                            ui.add_space(28.0);
+
+                                            ui.vertical(|ui| {
+                                                ui.small("TIME TO CONJUNCTION");
+                                                ui.add_space(2.0);
+                                                ui.label(format!("{:.1} min", alert.time_minutes));
+                                            });
+                                        });
+                                    });
+
+                                ui.add_space(8.0);
+                            }
+                        });
+                }
+            });
 
         // Detail view bottom strip
         egui::Panel::bottom("detail_panel")
