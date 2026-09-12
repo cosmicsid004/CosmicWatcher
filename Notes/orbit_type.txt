@@ -1,0 +1,7 @@
+Orbit classfincation has a rough convention on orbital period.
+
+Orbit type	                        Rough period	                Rough altitude
+LEO (Low Earth Orbit)	              < 128 min	                      < 2,000 km
+MEO (Medium Earth Orbit)	          128 min – ~24 hrs	               2,000 – 35,786 km
+GEO (Geostationary)	                  ~24 hrs (1436 min)	           ~35,786 km
+HEO (Highly Elliptical)	              Varies, high eccentricity	       Varies

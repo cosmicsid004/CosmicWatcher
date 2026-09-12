@@ -1,0 +1,3 @@
+SGP4 outputs positions in ECI (Earth-Centered Inertial) coordinates: X/Y/Z in km, measured from Earth's center, in a frame that does not rotate with the Earth. Think of it like a fixed grid floating in space, with Earth spinning inside it.
+
+Earth rotates roughly 360° every 24 hours, so to go from the non-rotating ECI frame to the rotating ground frame, you need to know exactly how much Earth has rotated since a reference point, and "subtract" that rotation out. This calculation involves sidereal time (Earth's rotation relative to distant stars, not the sun)

@@ -1,18 +1,580 @@
-#[derive(Debug)]
-struct Satellite {
-    name: String,
-    norad_id: u32,
-    orbit_type: String,
-    last_seen: String
+// main
+
+use eframe::egui;
+use egui_extras::{Column, TableBuilder};
+
+use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async, screen_pair};
+
+struct Screeningresult {
+    alerts: Vec<ConjunctionAlert>,
+    failed_pairs: Vec<String>,
 }
 
-fn main() {
-    let iss = Satellite {
-        name: String::from("ISS (ZARYA)"),
-        norad_id: 25544,
-        orbit_type: String::from("LEO"),
-        last_seen: String::from("2026-09-05")
+pub struct TrackerApp {
+    pub satellites: Vec<Satellite>,
+    pub alerts: Vec<ConjunctionAlert>,
+    pub search_input: String,
+    pub last_error: Option<String>,
+    pub loading: bool,
+    pub pending_receiver: Option<std::sync::mpsc::Receiver<Result<Satellite, String>>>,
+
+    // The runtime field holds a persistent tokio executor that lives as long as the app does
+    pub runtime: tokio::runtime::Runtime,
+
+    // we can't have window object so we have a variable cheecking if something is selected
+    pub selected_satellite_index: Option<usize>,
+
+    pub pending_screening_receiver:
+        Option<std::sync::mpsc::Receiver<Result<Screeningresult, String>>>,
+
+    // to show progress while screening
+    pub screening_in_progress: bool,
+
+    // to suto refresh
+    pub last_refresh_time: f64,
+
+    // stores 'now' form when data last updated
+    pub last_successful_screening: Option<f64>,
+
+    // to show failed pairs while screening
+    pub failed_pairs: Vec<String>,
+
+    // seperate error field for screening
+    pub screening_error: Option<String>,
+}
+
+impl TrackerApp {
+    fn start_screening(&mut self) {
+        if self.satellites.len() < 2 || self.screening_in_progress {
+            return;
+        }
+
+        self.screening_in_progress = true;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_screening_receiver = Some(rx);
+
+        let names: Vec<String> = self.satellites.iter().map(|s| s.name.clone()).collect();
+
+        self.runtime.spawn(async move {
+            let mut all_alerts = Vec::new();
+            let mut failed_pairs = Vec::new();
+
+            for i in 0..names.len() {
+                for j in (i + 1)..names.len() {
+                    match screen_pair(names[i].clone(), names[j].clone()).await {
+                        Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
+                        Err(e) => {
+                            failed_pairs.push(format!("{} <-> {}: {}", names[i], names[j], e));
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(Ok(Screeningresult {
+                alerts: all_alerts,
+                failed_pairs,
+            }));
+        });
+    }
+}
+
+impl eframe::App for TrackerApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let now = ui.ctx().input(|i| i.time);
+        let refresh_interval_seconds = 120.0; // 2 minutes
+
+        if now - self.last_refresh_time > refresh_interval_seconds
+            && !self.screening_in_progress
+            && self.satellites.len() >= 2
+        {
+            self.last_refresh_time = now;
+
+            println!("{}", self.last_refresh_time);
+
+            self.start_screening();
+        }
+
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+
+        // Top search panel.
+        egui::Panel::top("search_panel")
+            .frame(
+                egui::Frame::default()
+                    .inner_margin(egui::Margin::same(16.0 as i8))
+                    .outer_margin(egui::Margin::same(8.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .fill(ui.visuals().faint_bg_color),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // Search bar
+                    let search_width = (ui.available_width() - 220.0).max(280.0);
+
+                    ui.add_sized(
+                        [search_width, 38.0],
+                        egui::TextEdit::singleline(&mut self.search_input)
+                            .hint_text("Search satellite...")
+                            .margin(egui::vec2(12.0, 8.0)),
+                    );
+
+                    ui.add_space(8.0);
+
+                    // Add button
+                    let add_enabled = !self.loading && !self.search_input.trim().is_empty();
+
+                    ui.add_enabled_ui(add_enabled, |ui| {
+                        if ui
+                            .add_sized([70.0, 38.0], egui::Button::new("＋ Add"))
+                            .clicked()
+                        {
+                            let (tx, rx) = std::sync::mpsc::channel();
+
+                            self.pending_receiver = Some(rx);
+                            self.loading = true;
+                            self.last_error = None;
+
+                            let name = self.search_input.clone();
+
+                            self.runtime.spawn(async move {
+                                let result = fetch_satellite_by_name_async(name).await;
+                                let _ = tx.send(result);
+                            });
+
+                            self.search_input.clear();
+                        }
+                    });
+
+                    ui.add_space(8.0);
+
+                    // Start Screening button
+                    let screening_enabled = !self.loading && self.satellites.len() >= 2;
+
+                    ui.add_enabled_ui(screening_enabled, |ui| {
+                        if ui
+                            .add_sized([140.0, 38.0], egui::Button::new("▶  Start Screening"))
+                            .clicked()
+                        {
+                            self.start_screening();
+                        }
+                    });
+                });
+
+                // Status / error area
+                if self.loading || self.last_error.is_some() {
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        if self.loading {
+                            ui.spinner();
+                            ui.label("Fetching satellite...");
+                        }
+
+                        if let Some(err) = &self.last_error {
+                            ui.colored_label(egui::Color32::RED, err);
+                        }
+                    });
+                }
+            });
+
+        // if self.screening_in_progress {
+        //     ui.label("Screening for conjunctions");
+        // }
+
+        if let Some(rx) = &self.pending_screening_receiver {
+            if let Ok(Ok(result)) = rx.try_recv() {
+                self.alerts = result.alerts;
+
+                if !result.failed_pairs.is_empty() {
+                    self.screening_error = Some(format!(
+                        "{} satellite pair(s) failed during screening.",
+                        result.failed_pairs.iter().len()
+                    ));
+                } else {
+                    self.screening_error = None;
+                }
+
+                self.failed_pairs = result.failed_pairs;
+
+                self.last_successful_screening = Some(now);
+                self.pending_screening_receiver = None;
+                self.screening_in_progress = false;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // Non-blocking check for the background task.
+        if let Some(rx) = &self.pending_receiver {
+            // checks if something is arrived
+            if let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(sat) => {
+                        self.satellites.push(sat);
+                        self.last_error = None;
+                    }
+                    Err(e) => {
+                        self.last_error = Some(e);
+                    }
+                }
+
+                self.loading = false;
+                self.pending_receiver = None;
+            } else {
+                // Ask egui to call ui() again so we can poll the receiver.
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // Side panel for alerts
+        egui::Panel::left("alerts_panel")
+            .resizable(true)
+            .default_size(360.0)
+            .min_size(320.0)
+            .max_size(500.0)
+            .frame(egui::Frame::default().inner_margin(egui::Margin::same(14)))
+            .show(ui, |ui| {
+                // ─────────────────────────────────────────────
+                // HEADER
+                // ─────────────────────────────────────────────
+
+                ui.heading("Conjunction Alerts");
+
+                ui.add_space(4.0);
+
+                if let Some(t) = self.last_successful_screening {
+                    ui.small(format!(
+                        "Updated {:.0}s ago",
+                        ui.ctx().input(|i| i.time) - t
+                    ));
+                } else {
+                    ui.small("Not yet screened");
+                }
+
+                ui.add_space(12.0);
+
+                // ─────────────────────────────────────────────
+                // ERRORS
+                // ─────────────────────────────────────────────
+
+                if let Some(err) = &self.screening_error {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.strong("Screening issue");
+                            ui.add_space(4.0);
+                            ui.label(err);
+                        });
+
+                    ui.add_space(8.0);
+                }
+
+                if let Some(err) = &self.last_error {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.strong("Data error");
+                            ui.add_space(4.0);
+                            ui.label(err);
+                        });
+
+                    ui.add_space(8.0);
+                }
+
+                if self.satellites.len() < 2 {
+                    ui.label("Add at least 2 satellites to run screening.");
+                    return;
+                }
+
+                // ─────────────────────────────────────────────
+                // FAILED PAIRS
+                // ─────────────────────────────────────────────
+
+                if !self.failed_pairs.is_empty() {
+                    ui.strong("Failed satellite pairs");
+                    ui.add_space(6.0);
+
+                    egui::ScrollArea::vertical()
+                        .max_height(100.0)
+                        .show(ui, |ui| {
+                            for pair in &self.failed_pairs {
+                                egui::Frame::group(ui.style())
+                                    .inner_margin(egui::Margin::same(8))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .show(ui, |ui| {
+                                        ui.label(pair);
+                                    });
+
+                                ui.add_space(5.0);
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+
+                // ─────────────────────────────────────────────
+                // ALERT SUMMARY
+                // ─────────────────────────────────────────────
+
+                let mut sorted_alerts: Vec<&ConjunctionAlert> = self.alerts.iter().collect();
+
+                sorted_alerts.sort_by(|a, b| a.time_minutes.partial_cmp(&b.time_minutes).unwrap());
+
+                if sorted_alerts.is_empty() {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(14))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .show(ui, |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.strong("No conjunctions");
+                                ui.add_space(4.0);
+                                ui.small("No potential conjunctions detected.");
+                            });
+                        });
+                } else {
+                    ui.label(format!(
+                        "{} potential conjunction{}",
+                        sorted_alerts.len(),
+                        if sorted_alerts.len() == 1 { "" } else { "s" }
+                    ));
+
+                    ui.add_space(8.0);
+
+                    // ─────────────────────────────────────────
+                    // SCROLLABLE ALERT LIST
+                    // ─────────────────────────────────────────
+
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for alert in sorted_alerts {
+                                egui::Frame::group(ui.style())
+                                    .inner_margin(egui::Margin::same(10))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .show(ui, |ui| {
+                                        // Satellite pair
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  ↔  {}",
+                                                alert.sat_a, alert.sat_b
+                                            ))
+                                            .strong(),
+                                        );
+
+                                        ui.add_space(8.0);
+
+                                        // Metrics
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.small("CLOSEST DISTANCE");
+                                                ui.add_space(2.0);
+                                                ui.label(format!(
+                                                    "{:.1} km",
+                                                    alert.closest_distance_km
+                                                ));
+                                            });
+
+                                            ui.add_space(28.0);
+
+                                            ui.vertical(|ui| {
+                                                ui.small("TIME TO CONJUNCTION");
+                                                ui.add_space(2.0);
+                                                ui.label(format!("{:.1} min", alert.time_minutes));
+                                            });
+                                        });
+                                    });
+
+                                ui.add_space(8.0);
+                            }
+                        });
+                }
+            });
+
+        // Detail view bottom strip
+        egui::Panel::bottom("detail_panel")
+            .frame(
+                egui::Frame::default()
+                    .inner_margin(egui::Margin::symmetric(20, 14))
+                    .fill(ui.visuals().faint_bg_color),
+            )
+            .show(ui, |ui| {
+                if let Some(index) = self.selected_satellite_index {
+                    if let Some(sat) = self.satellites.get(index) {
+                        ui.horizontal(|ui| {
+                            // Satellite name
+                            ui.vertical(|ui| {
+                                ui.label("SELECTED SATELLITE");
+                                ui.add_space(2.0);
+                                ui.heading(&sat.name);
+                            });
+
+                            ui.add_space(40.0);
+
+                            // Orbit information
+                            ui.vertical(|ui| {
+                                ui.label("ORBIT TYPE");
+                                ui.add_space(2.0);
+                                ui.label(&sat.orbit_type);
+                            });
+
+                            ui.add_space(40.0);
+
+                            // Last seen information
+                            ui.vertical(|ui| {
+                                ui.label("LAST SEEN");
+                                ui.add_space(2.0);
+                                ui.label(&sat.last_seen);
+                            });
+
+                            // Push status to the right
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::Frame::group(ui.style())
+                                        .inner_margin(egui::Margin::symmetric(14, 8))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .show(ui, |ui| {
+                                            ui.vertical_centered(|ui| {
+                                                ui.label("STATUS");
+                                                ui.strong("Predicted");
+                                            });
+                                        });
+                                },
+                            );
+                        });
+                    }
+                } else {
+                    ui.vertical_centered(|ui| {
+                        ui.label("No satellite selected");
+                        ui.add_space(2.0);
+                        ui.label("Select a satellite from the table to view its details.");
+                    });
+                }
+            });
+
+        // Central panel must come after the other panels.
+        egui::CentralPanel::default().show(ui, |ui| {
+            // seperate cards for each elements
+            ui.horizontal(|ui| {
+                let card_width = (ui.available_width() - 24.0) / 3.0;
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("SATELLITES");
+                        ui.heading(self.satellites.len().to_string());
+                    });
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("CONJUNCTIONS");
+                        ui.heading(self.alerts.len().to_string());
+                    });
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("SCREENING");
+                        ui.heading(if self.screening_in_progress {
+                            "Running"
+                        } else {
+                            "Ready"
+                        });
+                    });
+            });
+
+            ui.add_space(16.0);
+
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::same(12))
+                .corner_radius(egui::CornerRadius::same(10))
+                .show(ui, |ui| {
+                    ui.heading("Tracked Satellites");
+                    ui.add_space(8.0);
+
+                    TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .column(Column::remainder().at_least(180.0))
+                        .column(Column::remainder().at_least(140.0))
+                        .column(Column::remainder().at_least(180.0))
+                        .header(32.0, |mut header| {
+                            header.col(|ui| {
+                                ui.strong("SATELLITE");
+                            });
+
+                            header.col(|ui| {
+                                ui.strong("ORBIT TYPE");
+                            });
+
+                            header.col(|ui| {
+                                ui.strong("LAST SEEN");
+                            });
+                        })
+                        .body(|mut body| {
+                            for (index, sat) in self.satellites.iter().enumerate() {
+                                let selected = self.selected_satellite_index == Some(index);
+
+                                body.row(34.0, |mut row| {
+                                    row.col(|ui| {
+                                        let response = ui.selectable_label(selected, &sat.name);
+
+                                        if response.clicked() {
+                                            self.selected_satellite_index = Some(index);
+                                        }
+                                    });
+
+                                    row.col(|ui| {
+                                        ui.label(&sat.orbit_type);
+                                    });
+
+                                    row.col(|ui| {
+                                        ui.label(&sat.last_seen);
+                                    });
+                                });
+                            }
+                        });
+                });
+        });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let app = TrackerApp {
+        satellites: Vec::new(),
+        alerts: Vec::new(),
+        search_input: String::new(),
+        last_error: None,
+        loading: false,
+        pending_receiver: None,
+        runtime: tokio::runtime::Runtime::new().unwrap(),
+        selected_satellite_index: None,
+        pending_screening_receiver: None,
+        screening_in_progress: false,
+        last_refresh_time: 0.0,
+        last_successful_screening: None,
+        failed_pairs: Vec::new(),
+        screening_error: None,
     };
 
-    println!("{:?}", iss);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 720.0])
+            .with_resizable(false),
+        ..Default::default()
+    };
+
+    eframe::run_native("CosmicWatcher", options, Box::new(|_cc| Ok(Box::new(app))))
 }

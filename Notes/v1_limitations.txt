@@ -1,0 +1,7 @@
+ECI→lat/lon conversion ignores Earth's rotation since epoch fine for rough display, not true ground-track accuracy.
+Orbit classification is period-based only doesn't account for eccentricity, so a genuinely HEO (highly elliptical) orbit might get mis-bucketed as MEO.
+Screening threshold (100 km) and refinement window (±3 min) are fixed constants — not user-configurable, not derived from any real conjunction-assessment standard (real-world systems use probability-of-collision models, not fixed distance cutoffs).
+Search matches only the first result from Celestrak — no picker for ambiguous name matches.
+No persistence — closing the app loses your tracked satellite list; nothing is saved to disk.
+Screening is O(n²) pairs, fully re-fetching TLEs every run — fine for a handful of tracked satellites, would need real optimization (caching TLEs, incremental screening) before tracking dozens.
+No satellite removal from the tracked list — only adding is supported.
