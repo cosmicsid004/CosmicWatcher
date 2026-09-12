@@ -534,9 +534,12 @@ fn main() -> eframe::Result<()> {
         screening_error: None,
     };
 
-    eframe::run_native(
-        "CosmicWatcher",
-        eframe::NativeOptions::default(),
-        Box::new(|_cc| Ok(Box::new(app))),
-    )
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 720.0])
+            .with_resizable(false),
+        ..Default::default()
+    };
+
+    eframe::run_native("CosmicWatcher", options, Box::new(|_cc| Ok(Box::new(app))))
 }
