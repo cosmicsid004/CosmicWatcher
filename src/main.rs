@@ -7,7 +7,7 @@ use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async, 
 
 struct Screeningresult {
     alerts: Vec<ConjunctionAlert>,
-    failed_pairs: Vec<String>
+    failed_pairs: Vec<String>,
 }
 
 pub struct TrackerApp {
@@ -24,7 +24,8 @@ pub struct TrackerApp {
     // we can't have window object so we have a variable cheecking if something is selected
     pub selected_satellite_index: Option<usize>,
 
-    pub pending_screening_receiver: Option<std::sync::mpsc::Receiver<Result<Screeningresult, String>>>,
+    pub pending_screening_receiver:
+        Option<std::sync::mpsc::Receiver<Result<Screeningresult, String>>>,
 
     // to show progress while screening
     pub screening_in_progress: bool,
@@ -44,7 +45,6 @@ pub struct TrackerApp {
 
 impl TrackerApp {
     fn start_screening(&mut self) {
-
         if self.satellites.len() < 2 || self.screening_in_progress {
             return;
         }
@@ -70,7 +70,10 @@ impl TrackerApp {
                     }
                 }
             }
-            let _ = tx.send(Ok(Screeningresult { alerts: all_alerts, failed_pairs }));
+            let _ = tx.send(Ok(Screeningresult {
+                alerts: all_alerts,
+                failed_pairs,
+            }));
         });
     }
 }
@@ -95,52 +98,63 @@ impl eframe::App for TrackerApp {
             .request_repaint_after(std::time::Duration::from_secs(1));
 
         // Top search panel.
-        egui::Panel::top("search_panel").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.search_input);
+        egui::Panel::top("search_panel")
+            .frame(
+                egui::Frame::default()
+                    .inner_margin(egui::Margin::same(16.0 as i8))
+                    .outer_margin(egui::Margin::same(8.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .fill(ui.visuals().faint_bg_color),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.search_input);
 
-                if ui.button("Add").clicked()
-                    && !self.loading
-                    && !self.search_input.trim().is_empty()
-                {
-                    let (tx, rx) = std::sync::mpsc::channel();
+                    if ui.button("Add").clicked()
+                        && !self.loading
+                        && !self.search_input.trim().is_empty()
+                    {
+                        let (tx, rx) = std::sync::mpsc::channel();
 
-                    self.pending_receiver = Some(rx); // listning end 
-                    self.loading = true;
-                    self.last_error = None;
+                        self.pending_receiver = Some(rx); // listning end 
+                        self.loading = true;
+                        self.last_error = None;
 
-                    let name = self.search_input.clone();
+                        let name = self.search_input.clone();
 
-                    self.runtime.spawn(async move {
-                        let result = fetch_satellite_by_name_async(name).await;
-                        let _ = tx.send(result); // put the result in the pipe once its fetched
-                    });
-                }
+                        self.runtime.spawn(async move {
+                            let result = fetch_satellite_by_name_async(name).await;
+                            let _ = tx.send(result); // put the result in the pipe once its fetched
+                        });
+                    }
 
-                if self.loading {
-                    ui.label("Fetching...");
-                }
+                    if self.loading {
+                        ui.label("Fetching...");
+                    }
 
-                if let Some(err) = &self.last_error {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
+                    if let Some(err) = &self.last_error {
+                        ui.colored_label(egui::Color32::RED, err);
+                    }
 
-                if ui.button("Run Screening").clicked() && self.satellites.len() >= 2 {
-                    self.start_screening();
-                }
+                    if ui.button("Run Screening").clicked() && self.satellites.len() >= 2 {
+                        self.start_screening();
+                    }
+                });
             });
-        });
 
-        if self.screening_in_progress {
-            ui.label("Screening for conjunctions");
-        }
+        // if self.screening_in_progress {
+        //     ui.label("Screening for conjunctions");
+        // }
 
         if let Some(rx) = &self.pending_screening_receiver {
             if let Ok(Ok(result)) = rx.try_recv() {
                 self.alerts = result.alerts;
 
                 if !result.failed_pairs.is_empty() {
-                    self.screening_error = Some(format!("{} satellite pair(s) failed during screening.", result.failed_pairs.iter().len()));
+                    self.screening_error = Some(format!(
+                        "{} satellite pair(s) failed during screening.",
+                        result.failed_pairs.iter().len()
+                    ));
                 } else {
                     self.screening_error = None;
                 }
@@ -240,6 +254,45 @@ impl eframe::App for TrackerApp {
 
         // Central panel must come after the other panels.
         egui::CentralPanel::default().show(ui, |ui| {
+
+            // seperate cards for each elements
+            ui.horizontal(|ui| {
+                let card_width = (ui.available_width() - 24.0) / 3.0;
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("SATELLITES");
+                        ui.heading(self.satellites.len().to_string());
+                    });
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("CONJUNCTIONS");
+                        ui.heading(self.alerts.len().to_string());
+                    });
+
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(14.0 as i8))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(card_width);
+                        ui.label("SCREENING");
+                        ui.heading(if self.screening_in_progress {
+                            "Running"
+                        } else {
+                            "Ready"
+                        });
+                    });
+            });
+
+            ui.add_space(16.0);
+
             TableBuilder::new(ui)
                 .column(Column::auto())
                 .column(Column::auto())
@@ -301,11 +354,11 @@ fn main() -> eframe::Result<()> {
         last_refresh_time: 0.0,
         last_successful_screening: None,
         failed_pairs: Vec::new(),
-        screening_error: None
+        screening_error: None,
     };
 
     eframe::run_native(
-        "Satellite Conjunction Tracker",
+        "CosmicWatcher",
         eframe::NativeOptions::default(),
         Box::new(|_cc| Ok(Box::new(app))),
     )
