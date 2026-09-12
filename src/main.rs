@@ -5,6 +5,11 @@ use egui_extras::{Column, TableBuilder};
 
 use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async, screen_pair};
 
+struct Screeningresult {
+    alerts: Vec<ConjunctionAlert>,
+    failed_pairs: Vec<String>
+}
+
 pub struct TrackerApp {
     pub satellites: Vec<Satellite>,
     pub alerts: Vec<ConjunctionAlert>,
@@ -19,20 +24,61 @@ pub struct TrackerApp {
     // we can't have window object so we have a variable cheecking if something is selected
     pub selected_satellite_index: Option<usize>,
 
-    pub pending_screening_receiver:
-        Option<std::sync::mpsc::Receiver<Result<Vec<ConjunctionAlert>, String>>>,
+    pub pending_screening_receiver: Option<std::sync::mpsc::Receiver<Result<Screeningresult, String>>>,
 
     // to show progress while screening
     pub screening_in_progress: bool,
 
     // to suto refresh
     pub last_refresh_time: f64,
+
+    // stores 'now' form when data last updated
+    pub last_successful_screening: Option<f64>,
+
+    // to show failed pairs while screening
+    pub failed_pairs: Vec<String>,
+
+    // seperate error field for screening
+    pub screening_error: Option<String>,
+}
+
+impl TrackerApp {
+    fn start_screening(&mut self) {
+
+        if self.satellites.len() < 2 || self.screening_in_progress {
+            return;
+        }
+
+        self.screening_in_progress = true;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_screening_receiver = Some(rx);
+
+        let names: Vec<String> = self.satellites.iter().map(|s| s.name.clone()).collect();
+
+        self.runtime.spawn(async move {
+            let mut all_alerts = Vec::new();
+            let mut failed_pairs = Vec::new();
+
+            for i in 0..names.len() {
+                for j in (i + 1)..names.len() {
+                    match screen_pair(names[i].clone(), names[j].clone()).await {
+                        Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
+                        Err(e) => {
+                            failed_pairs.push(format!("{} <-> {}: {}", names[i], names[j], e));
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(Ok(Screeningresult { alerts: all_alerts, failed_pairs }));
+        });
+    }
 }
 
 impl eframe::App for TrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now = ui.ctx().input(|i| i.time);
-        let refresh_interval_seconds = 120.0; // 5 minutes
+        let refresh_interval_seconds = 120.0; // 2 minutes
 
         if now - self.last_refresh_time > refresh_interval_seconds
             && !self.screening_in_progress
@@ -42,26 +88,7 @@ impl eframe::App for TrackerApp {
 
             println!("{}", self.last_refresh_time);
 
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.pending_screening_receiver = Some(rx);
-            self.screening_in_progress = true;
-
-            let names: Vec<String> = self.satellites.iter().map(|s| s.name.clone()).collect();
-
-            self.runtime.spawn(async move {
-                let mut all_alerts = Vec::new();
-
-                for i in 0..names.len() {
-                    for j in (i + 1)..names.len() {
-                        match screen_pair(names[i].clone(), names[j].clone()).await {
-                            Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
-                            Err(_) => {}
-                        }
-                    }
-                }
-
-                let _ = tx.send(Ok(all_alerts));
-            });
+            self.start_screening();
         }
 
         ui.ctx()
@@ -99,26 +126,7 @@ impl eframe::App for TrackerApp {
                 }
 
                 if ui.button("Run Screening").clicked() && self.satellites.len() >= 2 {
-                    self.screening_in_progress = true;
-
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    self.pending_screening_receiver = Some(rx);
-
-                    let names: Vec<String> =
-                        self.satellites.iter().map(|s| s.name.clone()).collect();
-
-                    self.runtime.spawn(async move {
-                        let mut all_alerts = Vec::new();
-                        for i in 0..names.len() {
-                            for j in (i + 1)..names.len() {
-                                match screen_pair(names[i].clone(), names[j].clone()).await {
-                                    Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
-                                    Err(_) => {}
-                                }
-                            }
-                        }
-                        let _ = tx.send(Ok(all_alerts));
-                    });
+                    self.start_screening();
                 }
             });
         });
@@ -128,8 +136,18 @@ impl eframe::App for TrackerApp {
         }
 
         if let Some(rx) = &self.pending_screening_receiver {
-            if let Ok(Ok(new_alerts)) = rx.try_recv() {
-                self.alerts = new_alerts;
+            if let Ok(Ok(result)) = rx.try_recv() {
+                self.alerts = result.alerts;
+
+                if !result.failed_pairs.is_empty() {
+                    self.screening_error = Some(format!("{} satellite pair(s) failed during screening.", result.failed_pairs.iter().len()));
+                } else {
+                    self.screening_error = None;
+                }
+
+                self.failed_pairs = result.failed_pairs;
+
+                self.last_successful_screening = Some(now);
                 self.pending_screening_receiver = None;
                 self.screening_in_progress = false;
             } else {
@@ -161,7 +179,37 @@ impl eframe::App for TrackerApp {
 
         // Side panel for alerts
         egui::Panel::left("alerts_panel").show(ui, |ui| {
-            ui.heading("Conjection Alerts");
+            ui.heading("Conjunction Alerts");
+
+            if let Some(t) = self.last_successful_screening {
+                ui.label(format!(
+                    "Last updated {:.0}s ago",
+                    ui.ctx().input(|i| i.time) - t
+                ));
+            } else {
+                ui.label("Not yet screened");
+            }
+
+            if let Some(err) = &self.screening_error {
+                ui.colored_label(egui::Color32::RED, err);
+            }
+
+            if self.satellites.len() < 2 {
+                ui.label("Add at least 2 satellites to run screening.");
+            }
+
+            if let Some(err) = &self.last_error {
+                ui.colored_label(egui::Color32::RED, err);
+            }
+
+            if !self.failed_pairs.is_empty() {
+                ui.separator();
+                ui.colored_label(egui::Color32::RED, "Failed satellite pairs");
+
+                for pair in &self.failed_pairs {
+                    ui.label(format!("- {}", pair));
+                }
+            }
 
             let mut sorted_alerts: Vec<&ConjunctionAlert> = self.alerts.iter().collect();
             sorted_alerts.sort_by(|a, b| a.time_minutes.partial_cmp(&b.time_minutes).unwrap());
@@ -251,6 +299,9 @@ fn main() -> eframe::Result<()> {
         pending_screening_receiver: None,
         screening_in_progress: false,
         last_refresh_time: 0.0,
+        last_successful_screening: None,
+        failed_pairs: Vec::new(),
+        screening_error: None
     };
 
     eframe::run_native(
