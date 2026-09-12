@@ -288,7 +288,7 @@ impl eframe::App for TrackerApp {
 
 fn main() -> eframe::Result<()> {
     let app = TrackerApp {
-        satellites: vec![/* ... */],
+        satellites: Vec::new(),
         alerts: Vec::new(),
         search_input: String::new(),
         last_error: None,
