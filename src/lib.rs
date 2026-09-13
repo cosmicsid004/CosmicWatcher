@@ -2,10 +2,22 @@ use sgp4::{Constants, Elements, MinutesSinceEpoch};
 use chrono::{DateTime, Utc};
 
 // lib
+
+// Standard gravitational parameter for Earth (km^3/s^2)
+const MU_EARTH: f64 = 398600.4418;
+// Earth's equatorial radius in km
+const EARTH_RADIUS: f64 = 6378.137;
+
+#[derive(Clone)]
 pub struct Satellite {
     pub name: String,
     pub orbit_type: String,
     pub last_seen: String,
+
+    // Cache the heavy physics data in memory
+    pub elements: sgp4::Elements, // the raw orbital data from the TLE
+    pub constants: sgp4::Constants, // precomputed SGP4 parameters
+    pub epoch: DateTime<Utc>
 }
 
 pub struct ConjunctionAlert {
@@ -142,10 +154,19 @@ pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, St
         lines[2].as_bytes(), 
     ).map_err(|e| format!("{:?}", e))?;
 
+    let constants = Constants::from_elements(&elements).map_err(|e| format!("{:?}", e))?;
+
+    let epoch = to_utc(elements.datetime);
+
     Ok(Satellite {
         name: lines[0].trim().to_string(),
         orbit_type: classify_orbit(elements.mean_motion),
         last_seen: format_epoch(&elements),
+
+        //cahced data
+        elements,
+        constants,
+        epoch,
     })
 }
 
@@ -166,32 +187,15 @@ pub fn format_epoch(elements: &sgp4::Elements) -> String {
     format!("{}", elements.datetime)
 }
 
-pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<ConjunctionAlert>, String> {
-    // Fetch fretch TLEs
-    let url_a = format!("https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE", sat_a_name.replace(' ', "%20"));
-    let url_b = format!("https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE", sat_b_name.replace(' ', "%20"));
+pub fn screen_pair(
+    sat_a: &Satellite, 
+    sat_b: &Satellite, 
+    simulation_start: DateTime<Utc>
+) -> Result<Vec<ConjunctionAlert>, String> {
 
-    let body_a = reqwest::get(&url_a).await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
-    let body_b = reqwest::get(&url_b).await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
-
-    let lines_a: Vec<&str> = body_a.lines().collect();
-    let lines_b: Vec<&str> = body_b.lines().collect();
-    if lines_a.len() < 3 || lines_b.len() < 3 {
-        return Err(format!("Could not fetch TLEs for {} and/or {}", sat_a_name, sat_b_name));
+    if !orbits_can_intersect(&sat_a.elements, &sat_b.elements, 100.0) {
+        return Ok(Vec::new());
     }
-
-    let elements_a = Elements::from_tle(Some(lines_a[0].trim().to_owned()), lines_a[1].as_bytes(), lines_a[2].as_bytes()).map_err(|e| e.to_string())?;
-    let elements_b = Elements::from_tle(Some(lines_b[0].trim().to_owned()), lines_b[1].as_bytes(), lines_b[2].as_bytes()).map_err(|e| e.to_string())?;
-
-    let const_a = Constants::from_elements(&elements_a).map_err(|e| format!("{:?}", e))?;
-    let const_b = Constants::from_elements(&elements_b).map_err(|e| format!("{:?}", e))?;
-
-    // get epoch time of bith satellite
-    let epoch_a = to_utc(elements_a.datetime);
-    let epoch_b = to_utc(elements_b.datetime);
-
-    // simulation start time (Absolute UTC)
-    let simulation_start = Utc::now();
 
     let mut alerts: Vec<ConjunctionAlert> = Vec::new();
 
@@ -200,21 +204,21 @@ pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<C
         let target_time = simulation_start + chrono::Duration::minutes(i as i64);
 
         // minutes passed since the EACh satellit's epoch
-        let minutes_since_epoch_a = (target_time - epoch_a).num_milliseconds() as f64 / 60000.0;
-        let minutes_since_spoch_b = (target_time - epoch_b).num_milliseconds() as f64 / 60000.0;
+        let minutes_since_epoch_a = (target_time - sat_a.epoch).num_milliseconds() as f64 / 60000.0;
+        let minutes_since_spoch_b = (target_time - sat_b.epoch).num_milliseconds() as f64 / 60000.0;
 
         // propogate using their indivisual deltas
-        let pred_a = const_a.propagate(MinutesSinceEpoch(minutes_since_epoch_a)).map_err(|e| format!("{:?}", e))?;
-        let pred_b = const_b.propagate(MinutesSinceEpoch(minutes_since_spoch_b)).map_err(|e| format!("{:?}", e))?;
+        let pred_a = sat_a.constants.propagate(MinutesSinceEpoch(minutes_since_epoch_a)).map_err(|e| format!("{:?}", e))?;
+        let pred_b = sat_b.constants.propagate(MinutesSinceEpoch(minutes_since_spoch_b)).map_err(|e| format!("{:?}", e))?;
 
         let distance = distace_km(pred_a.position, pred_b.position);
 
         if distance < 100.0 {
             // we must pass the target_time and epochs down to the fine-grain searcher
             let (best_dis, best_target_time) = find_closet_in_window(
-                &const_a, &const_b,
+                &sat_a.constants, &sat_b.constants,
                 target_time, // absolute value of time
-                epoch_a, epoch_b,
+                sat_a.epoch, sat_b.epoch,
                 3.0, 5.0
             );
 
@@ -222,8 +226,8 @@ pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<C
 
             upsert_alert(
                 &mut alerts, 
-                sat_a_name.clone(),
-                sat_b_name.clone(), 
+                sat_a.name.clone(),
+                sat_b.name.clone(), 
                 best_dis, 
                 minutes_from_now
             );
@@ -235,4 +239,37 @@ pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<C
 
 fn to_utc(dt: chrono::NaiveDateTime) -> DateTime<Utc> {
     DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc)
+}
+
+pub fn get_orbital_altitide(elements: &sgp4::Elements) -> (f64, f64) {
+    // mean motion revolutions per day converted to radians per second
+    let n_rad_per_sec = elements.mean_motion * 2.0 * std::f64::consts::PI / 86400.0;
+
+    // Kepler's Third law: a = (mu / n^2)^(1/3)
+    let semi_major_axis = (MU_EARTH / n_rad_per_sec.powi(2)).cbrt();
+
+    // r_perigee = a * (1 - e)
+    let r_perigee = semi_major_axis * (1.0 - elements.eccentricity);
+    // r_apogee = a * (1 + e)
+    let r_apogee = semi_major_axis * (1.0 + elements.eccentricity);
+
+    // to get altintude above earth surface subtract earth's radius
+    (r_perigee - EARTH_RADIUS, r_apogee - EARTH_RADIUS)
+}
+
+// checking if 2 planets are physically possible of crossing or not
+pub fn orbits_can_intersect(elements_a: &sgp4::Elements, elements_b: &sgp4::Elements, threshold_km: f64) -> bool {
+    let (perigee_a, apogee_a) = get_orbital_altitide(elements_a);
+    let (perigee_b, apogee_b) = get_orbital_altitide(elements_b);
+
+    // If A's highest point is lower than B's lowest point 
+    if apogee_a + threshold_km < perigee_b {
+        return false;
+    }
+    // If B's gighest point is lower than A's lowest point
+    if apogee_b + threshold_km < perigee_a {
+        return false;
+    }
+
+    true
 }

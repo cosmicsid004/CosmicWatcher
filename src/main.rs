@@ -51,29 +51,38 @@ impl TrackerApp {
 
         self.screening_in_progress = true;
 
+        // communication channel between threads/tasks
         let (tx, rx) = std::sync::mpsc::channel();
+
+        // Store the receiver so the app can check for the result later
         self.pending_screening_receiver = Some(rx);
 
-        let names: Vec<String> = self.satellites.iter().map(|s| s.name.clone()).collect();
+        // snapshotting the satellite in a variable
+        let satellite_snapshot = self.satellites.clone();
 
-        self.runtime.spawn(async move {
+        self.runtime.spawn(async move { // background on the Tokio runtime.
             let mut all_alerts = Vec::new();
             let mut failed_pairs = Vec::new();
 
-            for i in 0..names.len() {
-                for j in (i + 1)..names.len() {
-                    match screen_pair(names[i].clone(), names[j].clone()).await {
+            // a universal NOW for the running screen
+            let simulation_start = chrono::Utc::now();
+
+            for i in 0..satellite_snapshot.len() {
+                for j in (i + 1)..satellite_snapshot.len() {
+
+                    let sat_a = &satellite_snapshot[i];
+                    let sat_b = &satellite_snapshot[j];
+
+                    // function call for screening
+                    match screen_pair(sat_a, sat_b, simulation_start) {
                         Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
                         Err(e) => {
-                            failed_pairs.push(format!("{} <-> {}: {}", names[i], names[j], e));
+                            failed_pairs.push(format!("{} <-> {}: {}", sat_a.name, sat_b.name, e));
                         }
                     }
                 }
             }
-            let _ = tx.send(Ok(Screeningresult {
-                alerts: all_alerts,
-                failed_pairs,
-            }));
+            let _ = tx.send(Ok(Screeningresult { alerts: all_alerts, failed_pairs }));
         });
     }
 }
