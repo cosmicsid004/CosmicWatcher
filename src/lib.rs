@@ -11,6 +11,7 @@ const EARTH_RADIUS: f64 = 6378.137;
 #[derive(Clone)]
 pub struct Satellite {
     pub name: String,
+    pub norad_id: u32, // absolute source of truth for a satellite
     pub orbit_type: String,
     pub last_seen: String,
 
@@ -130,10 +131,11 @@ mod tests {
     }
 }
 
-pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, String> {
+pub async fn fetch_satellite_by_id_async(norad_id: u32) -> Result<Satellite, String> {
+    // query by CATNR (catalog number) 
     let url = format!(
-        "https://celestrak.org/NORAD/elements/gp.php?NAME={}&FORMAT=TLE",
-        name.replace(' ', "%20")
+        "https://celestrak.org/NORAD/elements/gp.php?CATNR={}&FORMAT=TLE",
+        norad_id
     );
 
     let body = reqwest::get(url)
@@ -144,8 +146,8 @@ pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, St
         .map_err(|e| e.to_string())?;
 
     let lines: Vec<&str> = body.lines().collect();
-    if lines.len() < 3 {
-        return Err("No matching satellite found".to_string());
+    if lines.len() < 3 || body.contains("No GP data found") {
+        return Err(format!("No matching satellite found with NORAD ID {}", norad_id));
     }
 
     let elements = Elements::from_tle(
@@ -160,6 +162,7 @@ pub async fn fetch_satellite_by_name_async(name: String) -> Result<Satellite, St
 
     Ok(Satellite {
         name: lines[0].trim().to_string(),
+        norad_id,
         orbit_type: classify_orbit(elements.mean_motion),
         last_seen: format_epoch(&elements),
 

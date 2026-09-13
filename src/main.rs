@@ -3,7 +3,7 @@
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 
-use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_name_async, screen_pair};
+use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_id_async, screen_pair};
 
 struct Screeningresult {
     alerts: Vec<ConjunctionAlert>,
@@ -133,25 +133,33 @@ impl eframe::App for TrackerApp {
                     let add_enabled = !self.loading && !self.search_input.trim().is_empty();
 
                     ui.add_enabled_ui(add_enabled, |ui| {
-                        if ui
-                            .add_sized([70.0, 38.0], egui::Button::new("＋ Add"))
-                            .clicked()
-                        {
-                            let (tx, rx) = std::sync::mpsc::channel();
+                        if ui.add_sized([70.0, 38.0], egui::Button::new("＋ Add")).clicked() {
+                                // try to parse input as a u32 Catalog number
+                                match self.search_input.trim().parse::<u32>() {
+                                    Ok(norad_id) => {
+                                        // check if its laredy present
+                                        if self.satellites.iter().any(|s| s.norad_id == norad_id) {
+                                            self.last_error = Some("Satellite already added".to_string());
+                                        } else {
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.pending_receiver = Some(rx);
+                                            self.loading = true;
+                                            self.last_error = None;
 
-                            self.pending_receiver = Some(rx);
-                            self.loading = true;
-                            self.last_error = None;
+                                            self.runtime.spawn(async move {
+                                                let result = fetch_satellite_by_id_async(norad_id).await;
+                                                let _ = tx.send(result);
+                                            });
 
-                            let name = self.search_input.clone();
+                                            self.search_input.clear();
+                                        }
+                                    }
 
-                            self.runtime.spawn(async move {
-                                let result = fetch_satellite_by_name_async(name).await;
-                                let _ = tx.send(result);
-                            });
-
-                            self.search_input.clear();
-                        }
+                                    Err(_) => {
+                                        self.last_error = Some("Please enter a valid numeric NORAD ID".to_string());
+                                    }
+                                }
+                            }
                     });
 
                     ui.add_space(8.0);
