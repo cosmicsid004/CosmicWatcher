@@ -1,10 +1,30 @@
 // main
 
-use eframe::egui;
+use eframe::egui::{self, IntoAtoms};
 use egui_extras::{Column, TableBuilder};
 
 use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_id_async, screen_pair};
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+// use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+
+use std::fs;
+
+// data persistant by saving NORAD ID in a text file
+fn save_catalog(satellites: &[Satellite]) {
+    let ids: Vec<String> = satellites.iter().map(|s| s.norad_id.to_string()).collect();
+    let data = ids.join("\n");
+    
+    // writing to a local file
+    let _ = fs::write("tracked_satellite.txt", data);
+}
+
+// reading the text fila and returning the list of NORAD ID
+fn load_catalog() -> Vec<u32> {
+    if let Ok(data) = fs::read_to_string("tracked_satellite.txt") {
+        data.lines().flat_map(|line| line.trim().parse::<u32>().ok()).collect()
+    } else {
+        Vec::new()
+    }
+}
 
 struct Screeningresult {
     alerts: Vec<ConjunctionAlert>,
@@ -72,6 +92,8 @@ impl TrackerApp {
         // spawn_blocking is for a task that will keep the CPU busy, like calculating thousands of satellite positions.
         // we are using spawn_blocking as it a CPU heavy task
         self.runtime.spawn_blocking(move || {
+            use rayon::prelude::*;
+
             let simulation_start = chrono::Utc::now();
 
             // list of all unique pairs
@@ -278,26 +300,49 @@ impl eframe::App for TrackerApp {
         }
 
         // Non-blocking check for the background task.
-        if let Some(rx) = &self.pending_receiver {
-            // checks if something is arrived
-            if let Ok(result) = rx.try_recv() {
-                match result {
-                    Ok(sat) => {
-                        self.satellites.push(sat);
-                        self.last_error = None;
-
-                        self.start_screening();
+        // The Problem: Rust prevents you from mutating self (like pushing to self.satellites) while you are actively holding an immutable reference to one of its fields (&self.pending_receiver).
+        // The Fix (Take and Put Back): We used .take() to temporarily extract the receiver from self so we could mutate the struct freely, and then put it back at the end of the loop if the background downloads weren't finished yet.
+        // .take() takes the value out of an Option and replaces it with None
+        
+        if let Some(rx) = self.pending_receiver.take() {
+            let mut all_tasks_finished = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        match result {
+                            Ok(sat) => {
+                                if !self.satellites.iter().any(|s| s.norad_id == sat.norad_id) {
+                                    self.satellites.push(sat);
+                                    save_catalog(&self.satellites);
+                                    self.start_screening();
+                                }
+                                self.last_error = None;
+                            }
+                            Err(e) => {
+                                self.last_error = Some(e);
+                            }
+                        }
                     }
-                    Err(e) => {
-                        self.last_error = Some(e);
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        // empty channel still the task is running 
+                        ui.ctx().request_repaint();
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        // every single background task is finished
+                        all_tasks_finished = true;
+                        break;
                     }
                 }
+            }
 
+            // only disable loading spinner when all task is done 
+            if all_tasks_finished {
                 self.loading = false;
-                self.pending_receiver = None;
+                // We leave self.pending_receiver as None (it's already None because of take())
             } else {
-                // Ask egui to call ui() again so we can poll the receiver.
-                ui.ctx().request_repaint();
+                // ...but if tasks are still running, we PUT IT BACK for the next frame!
+                self.pending_receiver = Some(rx);
             }
         }
 
@@ -639,14 +684,35 @@ impl eframe::App for TrackerApp {
 fn main() -> eframe::Result<()> {
     let (update_tx, update_rx) = std::sync::mpsc::channel();
 
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    // inital startup channel
+    let (startup_tx, startup_rx) = std::sync::mpsc::channel();
+
+    // load IDs from disk
+    let saved_ids = load_catalog();
+    let is_loading = !saved_ids.is_empty();
+
+    // fetch for each ID
+    for id in saved_ids {
+        let tx = startup_tx.clone();
+        runtime.spawn(async move {
+            let result = fetch_satellite_by_id_async(id).await;
+            let _ = tx.send(result);
+        });
+    }
+
+    drop(startup_tx);
+
+
     let app = TrackerApp {
         satellites: Vec::new(),
         alerts: Vec::new(),
         search_input: String::new(),
         last_error: None,
-        loading: false,
-        pending_receiver: None,
-        runtime: tokio::runtime::Runtime::new().unwrap(),
+        loading: is_loading,
+        pending_receiver: Some(startup_rx),
+        runtime: runtime,
         selected_satellite_index: None,
         pending_screening_receiver: None,
         screening_in_progress: false,
