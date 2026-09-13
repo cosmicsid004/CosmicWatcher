@@ -60,7 +60,8 @@ impl TrackerApp {
         // snapshotting the satellite in a variable
         let satellite_snapshot = self.satellites.clone();
 
-        self.runtime.spawn(async move { // background on the Tokio runtime.
+        self.runtime.spawn(async move {
+            // background on the Tokio runtime.
             let mut all_alerts = Vec::new();
             let mut failed_pairs = Vec::new();
 
@@ -69,7 +70,6 @@ impl TrackerApp {
 
             for i in 0..satellite_snapshot.len() {
                 for j in (i + 1)..satellite_snapshot.len() {
-
                     let sat_a = &satellite_snapshot[i];
                     let sat_b = &satellite_snapshot[j];
 
@@ -82,7 +82,10 @@ impl TrackerApp {
                     }
                 }
             }
-            let _ = tx.send(Ok(Screeningresult { alerts: all_alerts, failed_pairs }));
+            let _ = tx.send(Ok(Screeningresult {
+                alerts: all_alerts,
+                failed_pairs,
+            }));
         });
     }
 }
@@ -133,33 +136,39 @@ impl eframe::App for TrackerApp {
                     let add_enabled = !self.loading && !self.search_input.trim().is_empty();
 
                     ui.add_enabled_ui(add_enabled, |ui| {
-                        if ui.add_sized([70.0, 38.0], egui::Button::new("＋ Add")).clicked() {
-                                // try to parse input as a u32 Catalog number
-                                match self.search_input.trim().parse::<u32>() {
-                                    Ok(norad_id) => {
-                                        // check if its laredy present
-                                        if self.satellites.iter().any(|s| s.norad_id == norad_id) {
-                                            self.last_error = Some("Satellite already added".to_string());
-                                        } else {
-                                            let (tx, rx) = std::sync::mpsc::channel();
-                                            self.pending_receiver = Some(rx);
-                                            self.loading = true;
-                                            self.last_error = None;
+                        if ui
+                            .add_sized([70.0, 38.0], egui::Button::new("＋ Add"))
+                            .clicked()
+                        {
+                            // try to parse input as a u32 Catalog number
+                            match self.search_input.trim().parse::<u32>() {
+                                Ok(norad_id) => {
+                                    // check if its laredy present
+                                    if self.satellites.iter().any(|s| s.norad_id == norad_id) {
+                                        self.last_error =
+                                            Some("Satellite already added".to_string());
+                                    } else {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        self.pending_receiver = Some(rx);
+                                        self.loading = true;
+                                        self.last_error = None;
 
-                                            self.runtime.spawn(async move {
-                                                let result = fetch_satellite_by_id_async(norad_id).await;
-                                                let _ = tx.send(result);
-                                            });
+                                        self.runtime.spawn(async move {
+                                            let result =
+                                                fetch_satellite_by_id_async(norad_id).await;
+                                            let _ = tx.send(result);
+                                        });
 
-                                            self.search_input.clear();
-                                        }
-                                    }
-
-                                    Err(_) => {
-                                        self.last_error = Some("Please enter a valid numeric NORAD ID".to_string());
+                                        self.search_input.clear();
                                     }
                                 }
+
+                                Err(_) => {
+                                    self.last_error =
+                                        Some("Please enter a valid numeric NORAD ID".to_string());
+                                }
                             }
+                        }
                     });
 
                     ui.add_space(8.0);
@@ -558,7 +567,17 @@ impl eframe::App for TrackerApp {
                                     });
 
                                     row.col(|ui| {
-                                        ui.label(&sat.last_seen);
+                                        let age = sat.date_age_days();
+                                        let text = format!("{:1} days ago", age);
+
+                                        // color coded
+                                        if sat.is_stale() {
+                                            ui.colored_label(egui::Color32::RED, text).on_hover_text("Data is stale and unsafe for collision calculation");
+                                        } else if age > 1.5 {
+                                            ui.colored_label(egui::Color32::YELLOW, text).on_hover_text("Data is aging. Accuracy may be degraded.");
+                                        } else {
+                                            ui.colored_label(egui::Color32::GREEN, text);
+                                        }
                                     });
                                 });
                             }

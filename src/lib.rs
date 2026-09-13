@@ -1,5 +1,5 @@
-use sgp4::{Constants, Elements, MinutesSinceEpoch};
 use chrono::{DateTime, Utc};
+use sgp4::{Constants, Elements, MinutesSinceEpoch};
 
 // lib
 
@@ -16,9 +16,28 @@ pub struct Satellite {
     pub last_seen: String,
 
     // Cache the heavy physics data in memory
-    pub elements: sgp4::Elements, // the raw orbital data from the TLE
+    pub elements: sgp4::Elements,   // the raw orbital data from the TLE
     pub constants: sgp4::Constants, // precomputed SGP4 parameters
-    pub epoch: DateTime<Utc>
+    pub epoch: DateTime<Utc>,
+}
+
+impl Satellite {
+    // Returns how old TLE is
+    pub fn date_age_days(&self) -> f64 {
+        let now = chrono::Utc::now();
+        let diff = now - self.epoch;
+        diff.num_seconds() as f64 / 86400.0
+    }
+
+    // Is it gone stale (industry standard is ~3 days for LEO)
+    pub fn is_stale(&self) -> bool {
+        //LEO degrades faster then others
+        if self.orbit_type == "LEO" {
+            self.date_age_days() > 3.0
+        } else {
+            self.date_age_days() > 7.0
+        }
+    }
 }
 
 pub struct ConjunctionAlert {
@@ -26,7 +45,7 @@ pub struct ConjunctionAlert {
     pub sat_b: String,
     pub closest_distance_km: f64,
     // Absolute UTC time of closest approach
-    pub time_minutes: f64
+    pub time_minutes: f64,
 }
 
 pub fn distace_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
@@ -40,25 +59,31 @@ pub fn distace_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
 pub fn find_closet_in_window(
     obj1_consts: &sgp4::Constants,
     obj2_consts: &sgp4::Constants,
-    center_time: DateTime<Utc>,       // absolute time
-    epoch_a: DateTime<Utc>,           // Sat A's epoch
-    epoch_b: DateTime<Utc>,          // Sat B's epoch
+    center_time: DateTime<Utc>, // absolute time
+    epoch_a: DateTime<Utc>,     // Sat A's epoch
+    epoch_b: DateTime<Utc>,     // Sat B's epoch
     window_minutes: f64,
     step_seconds: f64,
-) -> (f64, DateTime<Utc>) { // return absolute time of closet approach
+) -> (f64, DateTime<Utc>) {
+    // return absolute time of closet approach
     let mut best_distance = f64::MAX;
     let mut best_time = center_time;
 
     let step_duration = chrono::Duration::milliseconds((step_seconds * 1000.0) as i64);
-    let mut current_t = center_time - chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how before center_minute
+    let mut current_t =
+        center_time - chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how before center_minute
     let end_t = center_time + chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how after center_minute
 
     while current_t <= end_t {
         let mins_a = (current_t - epoch_a).num_milliseconds() as f64 / 60000.0;
         let mins_b = (current_t - epoch_b).num_milliseconds() as f64 / 60000.0;
 
-        let p1 = obj1_consts.propagate(sgp4::MinutesSinceEpoch(mins_a)).unwrap();
-        let p2 = obj2_consts.propagate(sgp4::MinutesSinceEpoch(mins_b)).unwrap();
+        let p1 = obj1_consts
+            .propagate(sgp4::MinutesSinceEpoch(mins_a))
+            .unwrap();
+        let p2 = obj2_consts
+            .propagate(sgp4::MinutesSinceEpoch(mins_b))
+            .unwrap();
 
         let dx = p2.position[0] - p1.position[0];
         let dy = p2.position[1] - p1.position[1];
@@ -83,7 +108,10 @@ pub fn find_existing_alert_index(
     time: f64,
 ) -> Option<usize> {
     for (index, alerts) in alerts.iter().enumerate() {
-        if alerts.sat_a == set_a && alerts.sat_b == set_b && (alerts.time_minutes - time).abs() < 10.0 {
+        if alerts.sat_a == set_a
+            && alerts.sat_b == set_b
+            && (alerts.time_minutes - time).abs() < 10.0
+        {
             return Some(index);
         }
     }
@@ -102,13 +130,23 @@ pub fn upsert_alert(
             // found an exixting alert for this event - inly overwrite when closer point is detected
             if distance < alerts[index].closest_distance_km {
                 // .2 is used to access the third elemnt in the tuple
-                alerts[index] = ConjunctionAlert { sat_a: set_a, sat_b: set_b, closest_distance_km: distance, time_minutes: time };
+                alerts[index] = ConjunctionAlert {
+                    sat_a: set_a,
+                    sat_b: set_b,
+                    closest_distance_km: distance,
+                    time_minutes: time,
+                };
             }
         }
 
         None => {
             // no matching event nearby found - just add this its a new
-            alerts.push(ConjunctionAlert { sat_a: set_a, sat_b: set_b, closest_distance_km: distance, time_minutes: time });
+            alerts.push(ConjunctionAlert {
+                sat_a: set_a,
+                sat_b: set_b,
+                closest_distance_km: distance,
+                time_minutes: time,
+            });
         }
     }
 }
@@ -132,7 +170,7 @@ mod tests {
 }
 
 pub async fn fetch_satellite_by_id_async(norad_id: u32) -> Result<Satellite, String> {
-    // query by CATNR (catalog number) 
+    // query by CATNR (catalog number)
     let url = format!(
         "https://celestrak.org/NORAD/elements/gp.php?CATNR={}&FORMAT=TLE",
         norad_id
@@ -147,14 +185,18 @@ pub async fn fetch_satellite_by_id_async(norad_id: u32) -> Result<Satellite, Str
 
     let lines: Vec<&str> = body.lines().collect();
     if lines.len() < 3 || body.contains("No GP data found") {
-        return Err(format!("No matching satellite found with NORAD ID {}", norad_id));
+        return Err(format!(
+            "No matching satellite found with NORAD ID {}",
+            norad_id
+        ));
     }
 
     let elements = Elements::from_tle(
-        Some(lines[0].trim().to_owned()), 
+        Some(lines[0].trim().to_owned()),
         lines[1].as_bytes(),
-        lines[2].as_bytes(), 
-    ).map_err(|e| format!("{:?}", e))?;
+        lines[2].as_bytes(),
+    )
+    .map_err(|e| format!("{:?}", e))?;
 
     let constants = Constants::from_elements(&elements).map_err(|e| format!("{:?}", e))?;
 
@@ -191,10 +233,25 @@ pub fn format_epoch(elements: &sgp4::Elements) -> String {
 }
 
 pub fn screen_pair(
-    sat_a: &Satellite, 
-    sat_b: &Satellite, 
-    simulation_start: DateTime<Utc>
+    sat_a: &Satellite,
+    sat_b: &Satellite,
+    simulation_start: DateTime<Utc>,
 ) -> Result<Vec<ConjunctionAlert>, String> {
+    // Staleness guard
+    if sat_a.is_stale() {
+        return Err(format!(
+            "{} date is expired ({:.1} days old). Please refresh.",
+            sat_a.name,
+            sat_a.date_age_days()
+        ));
+    }
+    if sat_b.is_stale() {
+        return Err(format!(
+            "{} date is expired ({:.1} days old). Please refresh.",
+            sat_b.name,
+            sat_b.date_age_days()
+        ));
+    }
 
     if !orbits_can_intersect(&sat_a.elements, &sat_b.elements, 100.0) {
         return Ok(Vec::new());
@@ -203,7 +260,7 @@ pub fn screen_pair(
     let mut alerts: Vec<ConjunctionAlert> = Vec::new();
 
     for i in (0..1440).step_by(5) {
-        // exact absolute time 
+        // exact absolute time
         let target_time = simulation_start + chrono::Duration::minutes(i as i64);
 
         // minutes passed since the EACh satellit's epoch
@@ -211,8 +268,14 @@ pub fn screen_pair(
         let minutes_since_spoch_b = (target_time - sat_b.epoch).num_milliseconds() as f64 / 60000.0;
 
         // propogate using their indivisual deltas
-        let pred_a = sat_a.constants.propagate(MinutesSinceEpoch(minutes_since_epoch_a)).map_err(|e| format!("{:?}", e))?;
-        let pred_b = sat_b.constants.propagate(MinutesSinceEpoch(minutes_since_spoch_b)).map_err(|e| format!("{:?}", e))?;
+        let pred_a = sat_a
+            .constants
+            .propagate(MinutesSinceEpoch(minutes_since_epoch_a))
+            .map_err(|e| format!("{:?}", e))?;
+        let pred_b = sat_b
+            .constants
+            .propagate(MinutesSinceEpoch(minutes_since_spoch_b))
+            .map_err(|e| format!("{:?}", e))?;
 
         // Calculate relative position(km) ans relative velocity(km)
         let r = vec_sub(pred_b.position, pred_a.position);
@@ -235,19 +298,30 @@ pub fn screen_pair(
 
                 if min_dist_sq.sqrt() < 100.0 {
                     // BLIND SPOT DETECTED
-                    let exact_threat_time = target_time + chrono::Duration::milliseconds((tca_seconds * 1000.0) as i64);
+                    let exact_threat_time =
+                        target_time + chrono::Duration::milliseconds((tca_seconds * 1000.0) as i64);
 
                     // running fine grain search around this moment
                     let (best_dis, best_target_time) = find_closet_in_window(
-                        &sat_a.constants, &sat_b.constants, 
-                        exact_threat_time, 
-                        sat_a.epoch, sat_b.epoch,
-                        1.0, 1.0 // checking 1 min window every 1 second
+                        &sat_a.constants,
+                        &sat_b.constants,
+                        exact_threat_time,
+                        sat_a.epoch,
+                        sat_b.epoch,
+                        1.0,
+                        1.0, // checking 1 min window every 1 second
                     );
 
-                    let minute_form_now = (best_target_time - simulation_start).num_milliseconds() as f64 / 60000.0;
+                    let minute_form_now =
+                        (best_target_time - simulation_start).num_milliseconds() as f64 / 60000.0;
 
-                    upsert_alert(&mut alerts, sat_a.name.clone(), sat_b.name.clone(), best_dis, minute_form_now);
+                    upsert_alert(
+                        &mut alerts,
+                        sat_a.name.clone(),
+                        sat_b.name.clone(),
+                        best_dis,
+                        minute_form_now,
+                    );
                 }
             }
         }
@@ -277,11 +351,15 @@ pub fn get_orbital_altitide(elements: &sgp4::Elements) -> (f64, f64) {
 }
 
 // checking if 2 planets are physically possible of crossing or not
-pub fn orbits_can_intersect(elements_a: &sgp4::Elements, elements_b: &sgp4::Elements, threshold_km: f64) -> bool {
+pub fn orbits_can_intersect(
+    elements_a: &sgp4::Elements,
+    elements_b: &sgp4::Elements,
+    threshold_km: f64,
+) -> bool {
     let (perigee_a, apogee_a) = get_orbital_altitide(elements_a);
     let (perigee_b, apogee_b) = get_orbital_altitide(elements_b);
 
-    // If A's highest point is lower than B's lowest point 
+    // If A's highest point is lower than B's lowest point
     if apogee_a + threshold_km < perigee_b {
         return false;
     }
