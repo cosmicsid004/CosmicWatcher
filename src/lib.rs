@@ -1,4 +1,5 @@
 use sgp4::{Constants, Elements, MinutesSinceEpoch};
+use chrono::{DateTime, Utc};
 
 // lib
 pub struct Satellite {
@@ -11,6 +12,7 @@ pub struct ConjunctionAlert {
     pub sat_a: String,
     pub sat_b: String,
     pub closest_distance_km: f64,
+    // Absolute UTC time of closest approach
     pub time_minutes: f64
 }
 
@@ -25,20 +27,25 @@ pub fn distace_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
 pub fn find_closet_in_window(
     obj1_consts: &sgp4::Constants,
     obj2_consts: &sgp4::Constants,
-    center_minute: f64,
+    center_time: DateTime<Utc>,       // absolute time
+    epoch_a: DateTime<Utc>,           // Sat A's epoch
+    epoch_b: DateTime<Utc>,          // Sat B's epoch
     window_minutes: f64,
     step_seconds: f64,
-) -> (f64, f64) {
+) -> (f64, DateTime<Utc>) { // return absolute time of closet approach
     let mut best_distance = f64::MAX;
-    let mut best_time = center_minute;
+    let mut best_time = center_time;
 
-    let step_minute = step_seconds / 60.0;
-    let mut t = center_minute - window_minutes; // how before center_minute
-    let end = center_minute + window_minutes; // how after center_minute
+    let step_duration = chrono::Duration::milliseconds((step_seconds * 1000.0) as i64);
+    let mut current_t = center_time - chrono::Duration::microseconds((window_minutes * 60000.0) as i64); // how before center_minute
+    let end_t = center_time + chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how after center_minute
 
-    while t <= end {
-        let p1 = obj1_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
-        let p2 = obj2_consts.propagate(sgp4::MinutesSinceEpoch(t)).unwrap();
+    while current_t <= end_t {
+        let mins_a = (current_t - epoch_a).num_milliseconds() as f64 / 60000.0;
+        let mins_b = (current_t - epoch_b).num_milliseconds() as f64 / 60000.0;
+
+        let p1 = obj1_consts.propagate(sgp4::MinutesSinceEpoch(mins_a)).unwrap();
+        let p2 = obj2_consts.propagate(sgp4::MinutesSinceEpoch(mins_b)).unwrap();
 
         let dx = p2.position[0] - p1.position[0];
         let dy = p2.position[1] - p1.position[1];
@@ -47,10 +54,10 @@ pub fn find_closet_in_window(
 
         if d < best_distance {
             best_distance = d;
-            best_time = t;
+            best_time = current_t;
         }
 
-        t += step_minute;
+        current_t += step_duration;
     }
 
     (best_distance, best_time)
@@ -179,19 +186,53 @@ pub async fn screen_pair(sat_a_name: String, sat_b_name: String) -> Result<Vec<C
     let const_a = Constants::from_elements(&elements_a).map_err(|e| format!("{:?}", e))?;
     let const_b = Constants::from_elements(&elements_b).map_err(|e| format!("{:?}", e))?;
 
+    // get epoch time of bith satellite
+    let epoch_a = to_utc(elements_a.datetime);
+    let epoch_b = to_utc(elements_b.datetime);
+
+    // simulation start time (Absolute UTC)
+    let simulation_start = Utc::now();
+
     let mut alerts: Vec<ConjunctionAlert> = Vec::new();
 
     for i in (0..1440).step_by(5) {
-        let pred_a = const_a.propagate(MinutesSinceEpoch(i as f64)).map_err(|e| format!("{:?}", e))?;
-        let pred_b = const_b.propagate(MinutesSinceEpoch(i as f64)).map_err(|e| format!("{:?}", e))?;
+        // exact absolute time 
+        let target_time = simulation_start + chrono::Duration::minutes(i as i64);
+
+        // minutes passed since the EACh satellit's epoch
+        let minutes_since_epoch_a = (target_time - epoch_a).num_milliseconds() as f64 / 60000.0;
+        let minutes_since_spoch_b = (target_time - epoch_b).num_milliseconds() as f64 / 60000.0;
+
+        // propogate using their indivisual deltas
+        let pred_a = const_a.propagate(MinutesSinceEpoch(minutes_since_epoch_a)).map_err(|e| format!("{:?}", e))?;
+        let pred_b = const_b.propagate(MinutesSinceEpoch(minutes_since_spoch_b)).map_err(|e| format!("{:?}", e))?;
 
         let distance = distace_km(pred_a.position, pred_b.position);
 
         if distance < 100.0 {
-            let (best_dis, best_time) = find_closet_in_window(&const_a, &const_b, i as f64, 3.0, 5.0);
-            upsert_alert(&mut alerts, sat_a_name.clone(), sat_b_name.clone(), best_dis, best_time);
+            // we must pass the target_time and epochs down to the fine-grain searcher
+            let (best_dis, best_target_time) = find_closet_in_window(
+                &const_a, &const_b,
+                target_time, // absolute value of time
+                epoch_a, epoch_b,
+                3.0, 5.0
+            );
+
+            let minutes_from_now = (best_target_time - simulation_start).num_milliseconds() as f64 / 60000.0;
+
+            upsert_alert(
+                &mut alerts, 
+                sat_a_name.clone(),
+                sat_b_name.clone(), 
+                best_dis, 
+                minutes_from_now
+            );
         }
     }
 
     Ok(alerts)
+}
+
+fn to_utc(dt: chrono::NaiveDateTime) -> DateTime<Utc> {
+    DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc)
 }

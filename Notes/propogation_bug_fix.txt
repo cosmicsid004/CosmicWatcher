@@ -1,0 +1,53 @@
+1. screen_pair (The Coarse Search)
+
+Purpose:
+This function acts as a "wide net." It simulates 24 hours of orbital flight for two satellites, checking their distance every 5 minutes to see if they ever get dangerously close.
+
+How it works step-by-step:
+
+    Data Acquisition: It fetches the Two-Line Elements (TLEs) for both satellites from CelesTrak and parses the physics models (Constants).
+
+    Establishing the Timeline:
+
+        It extracts the epoch (the exact moment the TLE snapshot was taken) for Satellite A and Satellite B and converts them to absolute UTC time.
+
+        It sets the simulation_start to "right now."
+
+    The 24-Hour Loop: It loops from 0 to 1440 minutes (24 hours), stepping by 5 minutes at a time (i).
+
+    Time Synchronization (The critical math):
+
+        Instead of just guessing "i minutes in the future," it calculates a real-world target_time.
+
+        It calculates exactly how many minutes have passed between epoch_a and target_time, and epoch_b and target_time. This ensures that even if Satellite A's data is 2 days older than Satellite B's data, their physical positions are calculated for the exact same millisecond in reality.
+
+    Distance Check: It propagates the satellites to that target time and checks the 3D distance.
+
+    Triggering the Alarm: If the satellites are within 100 km, a 5-minute step size is too large to find the true closest approach (they could have collided between minute 4 and 5). So, it passes the exact time of the breach to find_closet_in_window.
+
+    Saving the Alert: Finally, it calculates how many minutes from right now the conjunction will happen and saves the alert.
+
+2. find_closet_in_window (The Fine Search)
+
+Purpose:
+This function acts as a "microscope." Once the coarse search finds a moment where satellites are within 100 km, this function zooms in on that specific timeframe to find the exact second they are closest to each other.
+
+How it works step-by-step:
+
+    Defining the Window: It takes the center_time (the absolute UTC time when the coarse search noticed they were < 100km apart). It creates a window of time looking 3 minutes before and 3 minutes after that moment.
+
+    Micro-Stepping: Instead of jumping 5 minutes at a time, it moves forward in 5-second increments (step_seconds).
+
+    Precise Propagation: Just like the coarse search, for every 5-second step, it calculates the exact minutes since epoch_a and epoch_b to ensure perfect time alignment.
+
+    Minimizing the Distance: As it steps through the 6-minute window, it calculates the distance at every 5-second mark. If the current distance is smaller than the best_distance seen so far, it updates the record.
+
+    Return: It returns the absolute lowest distance found, and the exact UTC time that closest approach occurs.
+
+Why this "Two-Pass" approach is standard:
+
+Calculating orbital physics is computationally heavy. If you checked the distance every 5 seconds for a full 24-hour period (17,280 checks per pair), your computer's CPU would max out quickly.
+
+    The Coarse Search (5-min steps) is fast and skips empty space.
+
+    The Fine Search (5-sec steps) only spends CPU power when danger is already detected.
