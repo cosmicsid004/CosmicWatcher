@@ -1,0 +1,288 @@
+TECHNICAL NOTES: LINEAR APPROXIMATION & THE "BLIND SPOT" FIX
+============================================================
+
+THE PROBLEM: THE "LEAPFROG" EFFECT
+-----------------------------------
+
+In Low Earth Orbit, satellites travel at roughly 7.5 km/sec.
+
+If we only calculate their exact distance every 5 minutes (300 seconds),
+a satellite travels:
+
+    7.5 km/sec × 300 sec = 2,250 km
+
+between our checks.
+
+Two satellites could easily come into dangerous proximity at Minute 2,
+but by Minute 5, they could be 1,000 km apart again.
+
+If we only look at Minute 0 and Minute 5, we are completely blind to
+what happened between those two points.
+
+This is the "Leapfrog" or "Blind Spot" problem.
+
+
+THE SOLUTION: RELATIVE MOTION (THE TRICK)
+-----------------------------------------
+
+Instead of tracking two moving objects simultaneously, astrodynamics
+uses Relative Motion.
+
+We mathematically pretend Satellite A is glued in place (standing
+perfectly still), and calculate how Satellite B is moving relative to
+Satellite A.
+
+This turns a complex 3D orbital problem into a simple geometry problem:
+
+    Satellite A = stationary point
+    Satellite B = moving along a straight-line trajectory
+
+We can then determine whether Satellite B passes dangerously close to
+Satellite A during the time between our normal orbital checks.
+
+
+STEP-BY-STEP MATH BREAKDOWN
+===========================
+
+
+1. ESTABLISH THE VECTORS (R AND V)
+----------------------------------
+
+R = Relative Position
+
+    R = pos_b - pos_a
+
+This is a 3D vector (arrow) pointing directly from Satellite A to
+Satellite B.
+
+V = Relative Velocity
+
+    V = vel_b - vel_a
+
+This is a 3D vector showing how fast and in what direction Satellite B
+is moving relative to Satellite A.
+
+
+2. THE DOT PRODUCT TEST (r_dot_v)
+---------------------------------
+
+We calculate the dot product between the relative position and relative
+velocity vectors:
+
+    r_dot_v = dot(R, V)
+
+This tells us whether the satellites are currently moving toward or
+away from each other.
+
+If:
+
+    r_dot_v > 0
+
+They are moving away from each other.
+
+    -> Ignore them for this prediction.
+
+If:
+
+    r_dot_v < 0
+
+They are moving toward each other.
+
+    -> Potential danger.
+
+
+3. FINDING TIME TO CLOSEST APPROACH (TCA)
+------------------------------------------
+
+If the satellites are moving toward each other, we need to determine
+exactly when they will be closest.
+
+Formula:
+
+    tca_seconds = -r_dot_v / v_mag_sq
+
+where:
+
+    v_mag_sq = dot(V, V)
+
+The formula determines where Satellite B's straight-line trajectory
+comes closest to Satellite A.
+
+The result is the number of seconds from the current moment until
+the predicted Time of Closest Approach (TCA).
+
+The important check is:
+
+    0 <= tca_seconds <= 300
+
+If this is true, the closest approach occurs somewhere inside our
+current 5-minute prediction window.
+
+Therefore, we do not need to wait for the next 5-minute orbital
+calculation to discover it.
+
+
+4. THE PYTHAGOREAN PREDICTION (MIN DISTANCE)
+--------------------------------------------
+
+Knowing the Time of Closest Approach is not enough.
+
+We also need to know:
+
+    How close will the satellites actually get?
+
+We can derive the minimum distance using the geometry of the
+relative-motion line.
+
+The relationship is based on the Pythagorean theorem:
+
+    a² + b² = c²
+
+where:
+
+    c = current distance between the satellites
+    a = distance Satellite B travels along its predicted path
+    b = minimum separation (miss distance)
+
+Therefore:
+
+    miss_distance² = c² - a²
+
+In vector form, this becomes:
+
+    miss_distance_squared =
+        dot(R, R) - (r_dot_v² / v_mag_sq)
+
+Where:
+
+    dot(R, R)
+        = current relative distance squared
+
+    r_dot_v² / v_mag_sq
+        = squared distance traveled toward the closest point
+
+
+THE FINAL CHECK
+---------------
+
+If:
+
+    miss_distance_squared < (100 km)²
+
+then the predicted closest approach is inside our danger threshold.
+
+We have now detected a potential conjunction that could have been
+completely missed by the normal 5-minute sampling.
+
+
+THE RESULT
+----------
+
+Instead of blindly jumping 5 minutes into the future, we stretch a
+mathematical "laser tripwire" across that entire 5-minute gap.
+
+The process becomes:
+
+    1. Start at the current orbital state.
+
+    2. Calculate relative position (R).
+
+    3. Calculate relative velocity (V).
+
+    4. Use the dot product to determine whether the satellites are
+       approaching.
+
+    5. Calculate the Time of Closest Approach (TCA).
+
+    6. Check whether TCA occurs within the current 300-second window.
+
+    7. Calculate the predicted minimum separation.
+
+    8. If the miss distance is below 100 km, flag it as a potential
+       conjunction.
+
+    9. Trigger the fine-grained
+       find_closest_in_window
+       search around the predicted TCA.
+
+This gives us the best of both approaches:
+
+    Normal orbital checks
+        -> Fast and efficient.
+
+    Linear relative-motion prediction
+        -> Prevents blind spots between checks.
+
+    Fine-grained search around TCA
+        -> Provides a more accurate closest-approach time and distance.
+
+
+IMPORTANT ASSUMPTION
+--------------------
+
+This method uses a linear approximation.
+
+It assumes that, over the short 5-minute prediction window, the
+relative motion of the satellites can be approximated as a straight
+line.
+
+This is a practical approximation for detecting potential conjunctions
+inside a short time window, but it is not a replacement for full
+orbital propagation.
+
+Once a potential conjunction is detected, the fine-grained
+find_closest_in_window search should perform the more accurate
+calculation around the predicted TCA.
+
+
+CORE FORMULAS
+=============
+
+Relative Position:
+
+    R = pos_b - pos_a
+
+
+Relative Velocity:
+
+    V = vel_b - vel_a
+
+
+Relative Velocity Magnitude Squared:
+
+    v_mag_sq = dot(V, V)
+
+
+Position-Velocity Dot Product:
+
+    r_dot_v = dot(R, V)
+
+
+Time of Closest Approach:
+
+    tca_seconds = -r_dot_v / v_mag_sq
+
+
+Predicted Minimum Distance Squared:
+
+    miss_distance_squared =
+        dot(R, R) - (r_dot_v² / v_mag_sq)
+
+
+Danger Threshold:
+
+    miss_distance < 100 km
+
+
+TCA Window:
+
+    0 <= tca_seconds <= 300
+
+
+CONCEPT IN ONE SENTENCE
+=======================
+
+We use relative motion to turn the 5-minute gap between orbital checks
+into a continuous mathematical tripwire, allowing us to detect a
+potential conjunction that would otherwise be missed between two
+sampling points.

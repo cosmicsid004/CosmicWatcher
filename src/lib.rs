@@ -50,7 +50,7 @@ pub fn find_closet_in_window(
     let mut best_time = center_time;
 
     let step_duration = chrono::Duration::milliseconds((step_seconds * 1000.0) as i64);
-    let mut current_t = center_time - chrono::Duration::microseconds((window_minutes * 60000.0) as i64); // how before center_minute
+    let mut current_t = center_time - chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how before center_minute
     let end_t = center_time + chrono::Duration::milliseconds((window_minutes * 60000.0) as i64); // how after center_minute
 
     while current_t <= end_t {
@@ -214,26 +214,42 @@ pub fn screen_pair(
         let pred_a = sat_a.constants.propagate(MinutesSinceEpoch(minutes_since_epoch_a)).map_err(|e| format!("{:?}", e))?;
         let pred_b = sat_b.constants.propagate(MinutesSinceEpoch(minutes_since_spoch_b)).map_err(|e| format!("{:?}", e))?;
 
+        // Calculate relative position(km) ans relative velocity(km)
+        let r = vec_sub(pred_b.position, pred_a.position);
+        let v = vec_sub(pred_b.velocity, pred_a.velocity);
+
+        let r_dot_v = dot_product(r, v);
+        let v_mag_sq = dot_product(v, v);
+
         let distance = distace_km(pred_a.position, pred_b.position);
 
-        if distance < 100.0 {
-            // we must pass the target_time and epochs down to the fine-grain searcher
-            let (best_dis, best_target_time) = find_closet_in_window(
-                &sat_a.constants, &sat_b.constants,
-                target_time, // absolute value of time
-                sat_a.epoch, sat_b.epoch,
-                3.0, 5.0
-            );
+        // if r_dov_v is negarive then satellite are moving each other
+        if r_dot_v < 0.0 {
+            // Predict exactly how many secondsd until they reach their closest point
+            let tca_seconds = -r_dot_v / v_mag_sq;
 
-            let minutes_from_now = (best_target_time - simulation_start).num_milliseconds() as f64 / 60000.0;
+            // check if it happens within next 5 min
+            if tca_seconds > 0.0 && tca_seconds < 300.0 {
+                // predict distance in future using pythagoras theorum
+                let min_dist_sq = dot_product(r, r) - (r_dot_v * r_dot_v) / v_mag_sq;
 
-            upsert_alert(
-                &mut alerts, 
-                sat_a.name.clone(),
-                sat_b.name.clone(), 
-                best_dis, 
-                minutes_from_now
-            );
+                if min_dist_sq.sqrt() < 100.0 {
+                    // BLIND SPOT DETECTED
+                    let exact_threat_time = target_time + chrono::Duration::milliseconds((tca_seconds * 1000.0) as i64);
+
+                    // running fine grain search around this moment
+                    let (best_dis, best_target_time) = find_closet_in_window(
+                        &sat_a.constants, &sat_b.constants, 
+                        exact_threat_time, 
+                        sat_a.epoch, sat_b.epoch,
+                        1.0, 1.0 // checking 1 min window every 1 second
+                    );
+
+                    let minute_form_now = (best_target_time - simulation_start).num_milliseconds() as f64 / 60000.0;
+
+                    upsert_alert(&mut alerts, sat_a.name.clone(), sat_b.name.clone(), best_dis, minute_form_now);
+                }
+            }
         }
     }
 
@@ -275,4 +291,14 @@ pub fn orbits_can_intersect(elements_a: &sgp4::Elements, elements_b: &sgp4::Elem
     }
 
     true
+}
+
+// Vector subtraction
+fn vec_sub(b: [f64; 3], a: [f64; 3]) -> [f64; 3] {
+    [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+}
+
+// Vector dot product
+fn dot_product(v1: [f64; 3], v2: [f64; 3]) -> f64 {
+    v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]
 }
