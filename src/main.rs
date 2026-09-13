@@ -4,6 +4,7 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 
 use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_id_async, screen_pair};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 struct Screeningresult {
     alerts: Vec<ConjunctionAlert>,
@@ -67,32 +68,43 @@ impl TrackerApp {
         // snapshotting the satellite in a variable
         let satellite_snapshot = self.satellites.clone();
 
-        self.runtime.spawn(async move {
-            // background on the Tokio runtime.
+        // spawn is like giving Tokio a task that can pause and let others work.
+        // spawn_blocking is for a task that will keep the CPU busy, like calculating thousands of satellite positions.
+        // we are using spawn_blocking as it a CPU heavy task
+        self.runtime.spawn_blocking(move || {
+            let simulation_start = chrono::Utc::now();
+
+            // list of all unique pairs
+            let mut pairs = Vec::new();
+            for i in 0..satellite_snapshot.len() {
+                for j in (i + 1)..satellite_snapshot.len() {
+                    pairs.push((i, j));
+                }
+            }
+
+            // processing all pairs simultaneously acreoss all CPU cores
+            let processed_results: Vec<_> = pairs.par_iter().map(|&(i, j)| {
+                let sat_a = &satellite_snapshot[i];
+                let sat_b = &satellite_snapshot[j];
+
+                (sat_a.name.clone(), sat_b.name.clone(), screen_pair(sat_a, sat_b, simulation_start))
+            }).collect();
+
+            // gather all parallel results back into one final vactor
             let mut all_alerts = Vec::new();
             let mut failed_pairs = Vec::new();
 
-            // a universal NOW for the running screen
-            let simulation_start = chrono::Utc::now();
-
-            for i in 0..satellite_snapshot.len() {
-                for j in (i + 1)..satellite_snapshot.len() {
-                    let sat_a = &satellite_snapshot[i];
-                    let sat_b = &satellite_snapshot[j];
-
-                    // function call for screening
-                    match screen_pair(sat_a, sat_b, simulation_start) {
-                        Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
-                        Err(e) => {
-                            failed_pairs.push(format!("{} <-> {}: {}", sat_a.name, sat_b.name, e));
-                        }
+            for (name_a, name_b, result) in processed_results {
+                match result {
+                    Ok(mut pair_alerts) => all_alerts.append(&mut pair_alerts),
+                    Err(e) => {
+                        failed_pairs.push(format!("{} <-> {}: {}", name_a, name_b, e));
                     }
                 }
             }
-            let _ = tx.send(Ok(Screeningresult {
-                alerts: all_alerts,
-                failed_pairs,
-            }));
+
+            let _ = tx.send(Ok(Screeningresult { alerts: all_alerts, failed_pairs }));
+
         });
     }
 }
