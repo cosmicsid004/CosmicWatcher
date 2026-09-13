@@ -23,7 +23,7 @@ pub struct Satellite {
 
 impl Satellite {
     // Returns how old TLE is
-    pub fn date_age_days(&self) -> f64 {
+    pub fn data_age_days(&self) -> f64 {
         let now = chrono::Utc::now();
         let diff = now - self.epoch;
         diff.num_seconds() as f64 / 86400.0
@@ -33,9 +33,9 @@ impl Satellite {
     pub fn is_stale(&self) -> bool {
         //LEO degrades faster then others
         if self.orbit_type == "LEO" {
-            self.date_age_days() > 3.0
+            self.data_age_days() > 3.0
         } else {
-            self.date_age_days() > 7.0
+            self.data_age_days() > 7.0
         }
     }
 }
@@ -242,14 +242,14 @@ pub fn screen_pair(
         return Err(format!(
             "{} date is expired ({:.1} days old). Please refresh.",
             sat_a.name,
-            sat_a.date_age_days()
+            sat_a.data_age_days()
         ));
     }
     if sat_b.is_stale() {
         return Err(format!(
             "{} date is expired ({:.1} days old). Please refresh.",
             sat_b.name,
-            sat_b.date_age_days()
+            sat_b.data_age_days()
         ));
     }
 

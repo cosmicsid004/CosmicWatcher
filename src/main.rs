@@ -41,6 +41,13 @@ pub struct TrackerApp {
 
     // seperate error field for screening
     pub screening_error: Option<String>,
+
+    // channels to check for background updates
+    pub update_tx: std::sync::mpsc::Sender<Result<Satellite, String>>,
+    pub update_rx: std::sync::mpsc::Receiver<Result<Satellite, String>>,
+
+    // timer for background computation
+    pub last_update_check_time: f64,
 }
 
 impl TrackerApp {
@@ -93,17 +100,45 @@ impl TrackerApp {
 impl eframe::App for TrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let now = ui.ctx().input(|i| i.time);
-        let refresh_interval_seconds = 120.0; // 2 minutes
 
-        if now - self.last_refresh_time > refresh_interval_seconds
-            && !self.screening_in_progress
-            && self.satellites.len() >= 2
-        {
-            self.last_refresh_time = now;
+        // getting all the message that arrived in the channel
+        while let Ok(result) = self.update_rx.try_recv() {
+            match result {
+                Ok(fresh_sat) => {
+                    // find existing satellite and replacing it
+                    if let Some(pos) = self.satellites.iter().position(|s| s.norad_id == fresh_sat.norad_id) {
+                        self.satellites[pos] = fresh_sat;
+                        println!("Silently updated satellite: {}", self.satellites[pos].name);
 
-            println!("{}", self.last_refresh_time);
+                        self.start_screening();
+                    }
+                }
+                Err(e) => {
+                    // logging silent faliures
+                    println!("Background update failed: {}", e);
+                }
+            }
+        }
 
-            self.start_screening();
+        // auto updater runs after every 1hr
+        let auto_update_interval_seconds = 3600.0;
+
+        if now - self.last_update_check_time > auto_update_interval_seconds {
+            self.last_update_check_time = now;
+
+            for sat in &self.satellites {
+                // if data older than 1 day update it
+                if sat.data_age_days() > 1.0 {
+                    let tx = self.update_tx.clone(); // clone the sender for tread
+                    let id = sat.norad_id;
+
+                    self.runtime.spawn(async move {
+                        // Re-fetch using catalog ID
+                        let result = fetch_satellite_by_id_async(id).await;
+                        let _ = tx.send(result);
+                    });
+                }
+            }
         }
 
         ui.ctx()
@@ -238,6 +273,8 @@ impl eframe::App for TrackerApp {
                     Ok(sat) => {
                         self.satellites.push(sat);
                         self.last_error = None;
+
+                        self.start_screening();
                     }
                     Err(e) => {
                         self.last_error = Some(e);
@@ -567,7 +604,7 @@ impl eframe::App for TrackerApp {
                                     });
 
                                     row.col(|ui| {
-                                        let age = sat.date_age_days();
+                                        let age = sat.data_age_days();
                                         let text = format!("{:1} days ago", age);
 
                                         // color coded
@@ -588,6 +625,8 @@ impl eframe::App for TrackerApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let (update_tx, update_rx) = std::sync::mpsc::channel();
+
     let app = TrackerApp {
         satellites: Vec::new(),
         alerts: Vec::new(),
@@ -603,6 +642,9 @@ fn main() -> eframe::Result<()> {
         last_successful_screening: None,
         failed_pairs: Vec::new(),
         screening_error: None,
+        update_rx,
+        update_tx,
+        last_update_check_time: 0.0,
     };
 
     let options = eframe::NativeOptions {
