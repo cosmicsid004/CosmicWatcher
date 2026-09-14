@@ -3,10 +3,10 @@
 use eframe::egui::{self, IntoAtoms};
 use egui_extras::{Column, TableBuilder};
 
-use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_id_async, screen_pair};
+use CosmicWatcher::{ConjunctionAlert, Satellite, fetch_satellite_by_id_async, screen_pair, get_orbital_altitide};
 // use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
-use std::fs;
+use std::{fmt::format, fs};
 
 // data persistant by saving NORAD ID in a text file
 fn save_catalog(satellites: &[Satellite]) {
@@ -525,53 +525,79 @@ impl eframe::App for TrackerApp {
                 if let Some(index) = self.selected_satellite_index {
                     if let Some(sat) = self.satellites.get(index) {
                         ui.horizontal(|ui| {
-                            // Satellite name
+
+                            // Indentity block
                             ui.vertical(|ui| {
-                                ui.label("SELECTED SATELLITE");
+                                ui.small("SELECTED SATELLITE");
                                 ui.add_space(2.0);
-                                ui.heading(&sat.name);
+                                ui.heading((&sat.name));
+                                ui.label(egui::RichText::new(format!("NORAD ID: {}", sat.norad_id)));
                             });
 
                             ui.add_space(40.0);
 
-                            // Orbit information
+                            // Trajectory block 
+                            let (perigee, apogee) = get_orbital_altitide(&sat.elements);
+
                             ui.vertical(|ui| {
-                                ui.label("ORBIT TYPE");
+                                ui.small("ALTITUDE");
                                 ui.add_space(2.0);
-                                ui.label(&sat.orbit_type);
+                                ui.label(format!("Apogee: {:.0} km", apogee));
+                                ui.label(format!("Perigee: {:.0} km", perigee));
                             });
 
                             ui.add_space(40.0);
 
-                            // Last seen information
+                            // Orbital characterstics block
+                            let period = 1440.0 / sat.elements.mean_motion;
+                            let inclination = sat.elements.inclination.to_degrees();
+
                             ui.vertical(|ui| {
-                                ui.label("LAST SEEN");
+                                ui.small("CHARACTERSTICS");
+                                ui.add_space(2.0);
+                                ui.label(format!("Period: {:.1}", period));
+                                ui.label(format!("Inclination: {:.1}", inclination));
+                            });
+
+                            ui.add_space(40.0);
+
+                            // Data health
+                            ui.vertical(|ui| {
+                                ui.small("DATA HEALTH");
                                 ui.add_space(2.0);
                                 ui.label(&sat.last_seen);
+
+                                let age = sat.data_age_days();
+                                if sat.is_stale() {
+                                    ui.colored_label(egui::Color32::RED, format!("Stale ({:.1} days)", age));
+                                } else if age > 1.5 {
+                                    ui.colored_label(egui::Color32::YELLOW, format!("Aging ({:.1} days)", age));
+                                } else {
+                                    ui.colored_label(egui::Color32::GREEN, format!("Fresh ({:.1} days)", age));
+                                }
                             });
 
-                            // Push status to the right
+                            // Classification tag
                             ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                                egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     egui::Frame::group(ui.style())
                                         .inner_margin(egui::Margin::symmetric(14, 8))
                                         .corner_radius(egui::CornerRadius::same(8))
                                         .show(ui, |ui| {
                                             ui.vertical_centered(|ui| {
-                                                ui.label("STATUS");
-                                                ui.strong("Predicted");
+                                                ui.label("CLASSIFICATION");
+                                                ui.strong(&sat.orbit_type);
                                             });
                                         });
-                                },
-                            );
+                                }
+                            )
                         });
                     }
                 } else {
                     ui.vertical_centered(|ui| {
-                        ui.label("No satellite selected");
+                        ui.label("No satellit selected");
                         ui.add_space(2.0);
-                        ui.label("Select a satellite from the table to view its details.");
+                        ui.label("Select a satellite form the table to view its orbital telemetry");
                     });
                 }
             });
