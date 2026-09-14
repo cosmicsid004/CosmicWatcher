@@ -550,7 +550,7 @@ impl eframe::App for TrackerApp {
 
                             // Orbital characterstics block
                             let period = 1440.0 / sat.elements.mean_motion;
-                            let inclination = sat.elements.inclination.to_degrees();
+                            let inclination = sat.elements.inclination;
 
                             ui.vertical(|ui| {
                                 ui.small("CHARACTERSTICS");
