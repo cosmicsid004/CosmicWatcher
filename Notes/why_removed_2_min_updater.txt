@@ -1,0 +1,38 @@
+Here are your notes on this final architectural overhaul. You can add these to your project documentation to explain how your application manages data lifecycle and CPU resources.
+
+---
+
+# Technical Notes: Data Provenance, Auto-Healing, and Event-Driven Architecture
+
+### 1. Data Staleness (The Expiration Date)
+
+**The Physics Problem:**
+Satellites in Low Earth Orbit (LEO) experience microscopic atmospheric drag. This drag is highly unpredictable because it changes based on solar flares heating and expanding the Earth's atmosphere. A TLE (Two-Line Element) is just a mathematical snapshot and cannot predict this random "space weather."
+
+* **The Rule:** In enterprise systems, TLE data is treated like perishable food. Data < 24 hours old is highly accurate. Data > 3 days old is considered "expired" and is mathematically dangerous to use for collision predictions.
+* **The Implementation:** We calculate the exact age of the TLE relative to `Utc::now()`. If it exceeds our safety threshold, the physics engine actively blocks the calculation and throws a `Stale Data` error to prevent false alarms.
+
+### 2. The "Self-Healing" Background Updater
+
+To prevent the system from breaking when data expires, the application uses a proactive, non-blocking auto-updater.
+
+* **The Cron Job:** Every hour, the UI thread checks the age of all tracked satellites.
+* **Proactive Refresh:** If a satellite's data is older than 1 day (long before the 3-day danger zone), the app silently spawns an asynchronous `tokio` task.
+* **Thread Communication:** The background task fetches the fresh TLE using the immutable NORAD Catalog ID, and beams it back to the main UI thread via an `mpsc::channel`. The UI silently overwrites the old data without interrupting the user.
+
+### 3. Event-Driven CPU Optimization (Why We Killed the Timer)
+
+Initially, the app recalculated the 24-hour physics simulation every 2 minutes. This is a massive waste of CPU cycles.
+
+**The "Train Schedule" Analogy:**
+A TLE is like a printed train schedule predicting the next 24 hours. Re-running the math every 2 minutes using the exact same TLE is like reading the exact same printed schedule over and over again—you will just get the exact same answers.
+
+**The Fix:**
+The system is now **Event-Driven**. It sits at 0% CPU usage until a "State Change Event" occurs. We only trigger `start_screening()` when:
+
+1. The user manually adds a brand new satellite.
+2. The background auto-updater successfully injects fresh TLE data.
+
+*Note on GUI sleeping:* To ensure the 1-hour background timer still fires even when the user isn't moving their mouse, we use `ui.ctx().request_repaint_after(1 second)` to keep the application's heartbeat alive while it idles.
+
+---

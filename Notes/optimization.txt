@@ -1,0 +1,4 @@
+The Reality: Most satellites can never collide.
+If Satellite A is in a Low Earth Orbit (never goes above 500 km), and Satellite B is a GPS satellite (never goes below 20,000 km), their orbital spheres never intersect. Running a 24-hour minute-by-minute simulation for them is a waste of CPU power.
+
+The Fix: We calculate their maximum height (Apogee) and minimum height (Perigee). If Satellite A's highest point is lower than Satellite B's lowest point (minus our 100km alert threshold), we instantly skip the pair!
