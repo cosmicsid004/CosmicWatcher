@@ -247,3 +247,157 @@ pub fn are_docked_or_formation(elements_a: &sgp4::Elements, elements_b: &sgp4::E
     // if virtually identical they are same physical clusters
     inc_diff < 0.005 && raan_diff < 0.005 && mm_diff < 0.01
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Two independently-checksummed TLE fixtures with deliberately different
+    // orbits (so they don't trip are_docked_or_formation against each other).
+    // Not live data — built offline so these tests never depend on the network.
+    const ISS_LINE0: &str = "ISS (ZARYA)";
+    const ISS_LINE1: &str =
+        "1 25544U 98067A   24001.50000000  .00016717  00000-0  10270-3 0  9997";
+    const ISS_LINE2: &str =
+        "2 25544  51.6400 208.9163 0006317  69.9862  25.2906 15.49560971426209";
+
+    const SSO_LINE0: &str = "SSO-TEST";
+    const SSO_LINE1: &str =
+        "1 43013U 17073A   24001.50000000  .00000500  00000-0  20000-4 0  9992";
+        const SSO_LINE2: &str =
+        "2 43013  98.1200 120.0000 0001200  90.0000 270.0000 14.20000000123459";
+
+    fn iss_elements() -> sgp4::Elements {
+        sgp4::Elements::from_tle(Some(ISS_LINE0.into()), ISS_LINE1.as_bytes(), ISS_LINE2.as_bytes())
+            .expect("fixture TLE should always parse")
+    }
+
+    fn sso_elements() -> sgp4::Elements {
+        sgp4::Elements::from_tle(Some(SSO_LINE0.into()), SSO_LINE1.as_bytes(), SSO_LINE2.as_bytes())
+            .expect("fixture TLE should always parse")
+    }
+
+    fn satellite_from(elements: sgp4::Elements, norad_id: u32) -> Satellite {
+        let constants = sgp4::Constants::from_elements(&elements).expect("fixture should init");
+        let epoch = DateTime::<Utc>::from_naive_utc_and_offset(elements.datetime, Utc);
+        Satellite {
+            name: "TEST".to_string(),
+            norad_id,
+            orbit_type: "LEO".to_string(),
+            last_seen: String::new(),
+            elements,
+            constants,
+            epoch,
+        }
+    }
+
+    #[test]
+    fn distance_km_zero_for_identical_points() {
+        let p = [1000.0, 2000.0, 3000.0];
+        assert_eq!(distance_km(p, p), 0.0);
+    }
+
+    #[test]
+    fn distance_km_matches_3_4_5_triangle() {
+        let a = [0.0, 0.0, 0.0];
+        let b = [3.0, 4.0, 0.0];
+        assert!((distance_km(a, b) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn get_orbital_altitude_matches_independently_computed_values() {
+        let (perigee, apogee) = get_orbital_altitude(&iss_elements());
+        // Computed by hand from this fixture's mean motion (15.49560971 rev/day)
+        // and eccentricity (0.0006317) via a = (mu/n^2)^(1/3), r = a*(1 ∓ e) - R_earth.
+        assert!((perigee - 413.716).abs() < 0.01, "perigee was {perigee}");
+        assert!((apogee - 422.303).abs() < 0.01, "apogee was {apogee}");
+    }
+
+    #[test]
+    fn orbits_can_intersect_true_for_identical_shells() {
+        let e = iss_elements();
+        assert!(orbits_can_intersect(&e, &e, 0.0));
+    }
+
+    #[test]
+    fn orbits_can_intersect_false_when_shells_dont_overlap() {
+        let (iss_perigee, iss_apogee) = get_orbital_altitude(&iss_elements());
+        let (sso_perigee, sso_apogee) = get_orbital_altitude(&sso_elements());
+        // Sanity-check the fixtures actually occupy different altitude bands
+        // before trusting the orbits_can_intersect result below.
+        assert!(iss_apogee < sso_perigee || sso_apogee < iss_perigee,
+            "fixtures overlap ({iss_perigee}-{iss_apogee} vs {sso_perigee}-{sso_apogee}), test needs different fixtures");
+        assert!(!orbits_can_intersect(&iss_elements(), &sso_elements(), 0.0));
+    }
+
+    #[test]
+    fn are_docked_or_formation_true_for_identical_elements() {
+        let e = iss_elements();
+        assert!(are_docked_or_formation(&e, &e));
+    }
+
+    #[test]
+    fn are_docked_or_formation_false_for_different_orbits() {
+        assert!(!are_docked_or_formation(&iss_elements(), &sso_elements()));
+    }
+
+    #[test]
+    fn upsert_alert_adds_new_alert_when_none_nearby() {
+        let mut alerts = Vec::new();
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 10.0, 100.0);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].closest_distance_km, 10.0);
+    }
+
+    #[test]
+    fn upsert_alert_keeps_closer_distance_within_dedup_window() {
+        let mut alerts = Vec::new();
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 10.0, 100.0);
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 5.0, 102.0); // closer, 2 min later
+        assert_eq!(alerts.len(), 1, "should update in place, not duplicate");
+        assert_eq!(alerts[0].closest_distance_km, 5.0);
+    }
+
+    #[test]
+    fn upsert_alert_ignores_farther_distance_within_dedup_window() {
+        let mut alerts = Vec::new();
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 5.0, 100.0);
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 10.0, 101.0); // worse reading
+        assert_eq!(alerts[0].closest_distance_km, 5.0);
+    }
+
+    #[test]
+    fn upsert_alert_creates_separate_entry_outside_dedup_window() {
+        let mut alerts = Vec::new();
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 10.0, 100.0);
+        upsert_alert(&mut alerts, "A".into(), "B".into(), 8.0, 120.0); // 20 min later: different event
+        assert_eq!(alerts.len(), 2);
+    }
+
+    #[test]
+    fn screen_pair_skips_identical_norad_id() {
+        let sat = satellite_from(iss_elements(), 25544);
+        let thresholds = ScreeningThresholds::default();
+        let result = screen_pair(&sat, &sat, Utc::now(), &thresholds).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn screen_pair_skips_docked_pair() {
+        let sat_a = satellite_from(iss_elements(), 1);
+        let sat_b = satellite_from(iss_elements(), 2); // identical elements -> "docked"
+        let thresholds = ScreeningThresholds::default();
+        let result = screen_pair(&sat_a, &sat_b, Utc::now(), &thresholds).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn screen_pair_rejects_stale_satellite() {
+        let mut stale_sat = satellite_from(iss_elements(), 1);
+        stale_sat.epoch = Utc::now() - chrono::Duration::days(10); // forces is_stale() true
+        let fresh_sat = satellite_from(sso_elements(), 2);
+        let thresholds = ScreeningThresholds::default();
+        let result = screen_pair(&stale_sat, &fresh_sat, Utc::now(), &thresholds);
+        assert!(matches!(result, Err(ScreeningError::StaleData { .. })));
+    }
+}

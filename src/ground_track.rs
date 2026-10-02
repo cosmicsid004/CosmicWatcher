@@ -288,3 +288,54 @@ pub fn predict_passes (
 // aos               : Refined AOS timestamp returned by refine_corssing() on a rising edge.
 // los               : Refined LOS timestamp returned by refine_corssing() on a falling edge.
  
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn gmst_matches_known_j2000_epoch_value() {
+        // At 2000-01-01T12:00:00 UTC (the J2000.0 epoch), this module's JD
+        // formula gives d = 0, so GMST should equal exactly its own J2000
+        // constant. This is a regression test on the JD conversion/wrapping
+        // logic, not an independent check of the constant itself.
+        let dt = Utc.with_ymd_and_hms(2000, 1, 1, 12, 0, 0).unwrap();
+        let gmst_rad = datetime_to_gmst(dt);
+        let expected_rad = 18.697374558 * 15.0 * PI / 180.0;
+        assert!((gmst_rad - expected_rad).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gmst_always_wraps_into_0_to_2pi() {
+        let dates = [
+            Utc.with_ymd_and_hms(1998, 6, 15, 3, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 10, 2, 23, 59, 0).unwrap(),
+            Utc.with_ymd_and_hms(2040, 1, 1, 0, 0, 0).unwrap(),
+        ];
+        for dt in dates {
+            let g = datetime_to_gmst(dt);
+            assert!(g >= 0.0 && g < 2.0 * PI, "gmst out of range: {g}");
+        }
+    }
+
+    #[test]
+    fn satellite_directly_overhead_reads_90_degrees_elevation() {
+        let station = GroundStation { lat_deg: 0.0, lon_deg: 0.0, alt_km: 0.0 };
+        let dt = Utc.with_ymd_and_hms(2024, 3, 15, 7, 30, 0).unwrap();
+
+        // Whatever GMST this instant happens to produce, construct a TEME
+        // position that rotates to "500km directly above the equator at
+        // lon=0" in ECEF -- this makes the test independent of GMST's value.
+        let gmst = datetime_to_gmst(dt);
+        let altitude_km = 500.0;
+        let ecef_radius = EARTH_RADIUS_A + altitude_km; // flattening ~0 at the equator
+        let sat_pos_teme = [ecef_radius * gmst.cos(), ecef_radius * gmst.sin(), 0.0];
+
+        let look = calculate_look_angle(sat_pos_teme, dt, &station);
+
+        assert!((look.elevation_deg - 90.0).abs() < 1e-6, "elevation was {}", look.elevation_deg);
+        assert!((look.range_km - altitude_km).abs() < 1e-6, "range was {}", look.range_km);
+    }
+}
