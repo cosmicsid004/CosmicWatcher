@@ -167,16 +167,6 @@ pub fn orbits_can_intersect(
     true
 }
 
-// Vector subtraction
-fn vec_sub(b: [f64; 3], a: [f64; 3]) -> [f64; 3] {
-    [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
-}
-
-// Vector dot product
-fn dot_product(v1: [f64; 3], v2: [f64; 3]) -> f64 {
-    v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]
-}
-
 pub fn distance_km(pos_a: [f64; 3], pos_b: [f64; 3]) -> f64 {
     let dx = pos_b[0] - pos_a[0];
     let dy = pos_b[1] - pos_a[1];
