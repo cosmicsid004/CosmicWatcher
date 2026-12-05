@@ -76,7 +76,7 @@ pub async fn fetch_satellite_by_id_async(norad_id: u32) -> Result<Satellite, Fet
 pub async fn fetch_satellite_with_retry(norad_id: u32) -> Result<Satellite, FetchError> {
     // Wait for a free slot before doing anything — this is what stops
     // all satellites from all hitting the network simultaneously.
-    let permit = FETCH_LIMITER.acquire().await.expect("semaphore closed");
+    let _permit = FETCH_LIMITER.acquire().await.expect("semaphore closed");
 
     const MAX_ATTEMPTS: u32 = 3;
     let mut last_err = None;
@@ -117,4 +117,32 @@ pub fn format_epoch(elements: &sgp4::Elements) -> String {
 
 fn to_utc(dt: chrono::NaiveDateTime) -> DateTime<Utc> {
     DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_iss_like_orbit_as_leo() {
+        assert_eq!(classify_orbit(15.4956), "LEO");
+    }
+
+    #[test]
+    fn classifies_gps_like_orbit_as_meo() {
+        assert_eq!(classify_orbit(2.0), "MEO"); // ~718 min period
+    }
+
+    #[test]
+    fn classifies_geostationary_orbit_as_geo() {
+        assert_eq!(classify_orbit(1.0027), "GEO"); // true sidereal day, ~1436 min
+    }
+
+    #[test]
+    fn classification_boundary_pinned_at_128_minutes() {
+        // Locks down current boundary behavior so a future threshold tweak
+        // is a deliberate, visible diff rather than an accidental one.
+        let mean_motion = 1440.0 / 128.0;
+        assert_eq!(classify_orbit(mean_motion), "MEO");
+    }
 }
