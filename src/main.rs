@@ -41,6 +41,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let app = TrackerApp {
+        screen: app::Screen::Home,
         satellites: Vec::new(),
         alerts: Vec::new(),
         search_input: String::new(),

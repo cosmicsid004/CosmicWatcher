@@ -24,6 +24,7 @@ const STATUS_WARN: Color32 = Color32::from_rgb(217, 160, 67);
 const STATUS_CRIT: Color32 = Color32::from_rgb(214, 92, 92);
 
 pub struct TrackerApp {
+    pub screen: Screen,
     pub satellites: Vec<Satellite>,
     pub alerts: Vec<ConjunctionAlert>,
     pub search_input: String,
@@ -32,8 +33,7 @@ pub struct TrackerApp {
     pub pending_receiver: Option<std::sync::mpsc::Receiver<Result<Satellite, String>>>,
     pub runtime: tokio::runtime::Runtime,
     pub selected_satellite_index: Option<usize>,
-    pub pending_screening_receiver:
-        Option<std::sync::mpsc::Receiver<Result<ScreeningResult, String>>>,
+    pub pending_screening_receiver: Option<std::sync::mpsc::Receiver<Result<ScreeningResult, String>>>,
     pub screening_in_progress: bool,
     pub last_refresh_time: f64,
     pub last_successful_screening: Option<f64>,
@@ -46,6 +46,12 @@ pub struct TrackerApp {
     pub user_lon: String,
     pub upcoming_passes: Vec<crate::ground_track::PassEvent>,
     pub thresholds: ScreeningThresholds,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Screen {
+    Home, 
+    Dashboard
 }
 
 impl TrackerApp {
@@ -275,6 +281,51 @@ impl TrackerApp {
             });
         });
     }
+
+    fn home_tile(ui: &mut egui::Ui, title: &str, desc: &str) -> bool {
+    let resp = Self::card_frame()
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(120.0);
+            ui.label(RichText::new(title).size(18.0).color(TEXT_PRIMARY).strong());
+            ui.add_space(6.0);
+            ui.label(RichText::new(desc).color(TEXT_SECONDARY).small());
+        })
+        .response
+        .interact(egui::Sense::click());
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn show_home(&mut self, ui: &mut egui::Ui) {
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(Color32::from_rgb(12, 14, 18))
+                .inner_margin(Margin::same(32)),
+        )
+        .show(ui, |ui| {
+            ui.label(RichText::new("CosmicWatcher").size(32.0).color(TEXT_PRIMARY).strong());
+            ui.label(RichText::new("What would you like to do?").color(TEXT_SECONDARY));
+            ui.add_space(24.0);
+
+            let tiles = [
+                ("Dashboard", "Tracked satellites, conjunction alerts, telemetry", Screen::Dashboard),
+                // more tiles go here
+            ];
+
+            ui.columns(3, |cols| {
+                for (i, (title, desc, target)) in tiles.iter().enumerate() {
+                    if Self::home_tile(&mut cols[i % 3], title, desc) {
+                        self.screen = *target;
+                    }
+                }
+            });
+        });
+}
 }
 
 impl eframe::App for TrackerApp {
@@ -341,6 +392,10 @@ impl eframe::App for TrackerApp {
             }
         }
 
+        if self.screen == Screen::Dashboard && ui.button("< Home").clicked() {
+            self.screen = Screen::Home;
+        }
+
         if let Some(rx) = self.pending_receiver.take() {
             let mut all_tasks_finished = false;
             loop {
@@ -376,6 +431,11 @@ impl eframe::App for TrackerApp {
 
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
+
+        if self.screen == Screen::Home {
+            self.show_home(ui);
+            return;
+        }
 
         // ── Top Command Bar ─────────────────────────────────────────────────
         egui::Panel::top("search_panel")
