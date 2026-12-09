@@ -3,12 +3,12 @@ mod models;
 mod physics;
 mod apis;
 mod storage;
-mod app;
 mod ground_track;
 mod errors;
+mod ui;
 mod world_map;
 
-use app::TrackerApp;
+use ui::{Screen, TrackerApp};
 use apis::fetch_satellite_with_retry;
 
 use eframe::egui::self;
@@ -42,7 +42,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let app = TrackerApp {
-        screen: app::Screen::Home,
+        screen: Screen::Home,
         satellites: Vec::new(),
         alerts: Vec::new(),
         search_input: String::new(),
