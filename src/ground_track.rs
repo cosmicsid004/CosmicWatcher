@@ -27,7 +27,7 @@ pub struct LookAngle {
 // Range = how far
 
 // Calculate Greenwich Mean Sidereal Time (GMST) in radians: Greenwich Mean Sidereal Time is an angle representing the orientation of the Earth relative to the distant stars, measured at the Greenwich meridian.
-fn datetime_to_gmst(dt: DateTime<Utc>) -> f64 {
+pub(crate) fn datetime_to_gmst(dt: DateTime<Utc>) -> f64 {
     // to Julian date
     let jd = 2440587.5 + dt.timestamp() as f64 / 86400.0 + dt.timestamp_subsec_nanos() as f64 / 86_400_000_000_000.0;
     let d = jd - 2451545.0;

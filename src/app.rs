@@ -33,7 +33,8 @@ pub struct TrackerApp {
     pub pending_receiver: Option<std::sync::mpsc::Receiver<Result<Satellite, String>>>,
     pub runtime: tokio::runtime::Runtime,
     pub selected_satellite_index: Option<usize>,
-    pub pending_screening_receiver: Option<std::sync::mpsc::Receiver<Result<ScreeningResult, String>>>,
+    pub pending_screening_receiver:
+        Option<std::sync::mpsc::Receiver<Result<ScreeningResult, String>>>,
     pub screening_in_progress: bool,
     pub last_refresh_time: f64,
     pub last_successful_screening: Option<f64>,
@@ -50,11 +51,261 @@ pub struct TrackerApp {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Screen {
-    Home, 
-    Dashboard
+    Home,
+    Dashboard,
+    Map,
 }
 
 impl TrackerApp {
+    // The map page
+    fn show_map_screen(&mut self, ui: &mut egui::Ui) {
+        // ── Top Navigation & Ground Station Bar ─────────────────────────────
+        egui::Panel::top("map_top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .inner_margin(Margin::symmetric(16, 12))
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let home_btn = egui::Button::new(RichText::new("← Home").color(TEXT_PRIMARY))
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+                    if ui.add_sized([76.0, 30.0], home_btn).clicked() {
+                        self.screen = Screen::Home;
+                    }
+
+                    let dash_btn =
+                        egui::Button::new(RichText::new("Dashboard").color(TEXT_SECONDARY))
+                            .fill(BG_SURFACE)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+                    if ui.add_sized([88.0, 30.0], dash_btn).clicked() {
+                        self.screen = Screen::Dashboard;
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    ui.label(
+                        RichText::new("Ground Track Map")
+                            .size(16.0)
+                            .color(TEXT_PRIMARY)
+                            .strong(),
+                    );
+
+                    // Right-aligned Ground Station & UTC clock
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let utc_now = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
+                        ui.label(RichText::new(utc_now).color(TEXT_MUTED).monospace().small());
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        // Compact Ground Station Lat/Lon inputs
+                        let lon_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.user_lon)
+                                .hint_text("Lon")
+                                .desired_width(56.0),
+                        );
+                        ui.label(RichText::new("Lon").color(TEXT_MUTED).small());
+
+                        let lat_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.user_lat)
+                                .hint_text("Lat")
+                                .desired_width(56.0),
+                        );
+                        ui.label(RichText::new("Lat").color(TEXT_MUTED).small());
+
+                        if lon_resp.changed() || lat_resp.changed() {
+                            self.persist();
+                        }
+
+                        let has_gs = self.user_lat.parse::<f64>().is_ok()
+                            && self.user_lon.parse::<f64>().is_ok();
+                        Self::status_dot(ui, if has_gs { STATUS_OK } else { TEXT_MUTED });
+                        ui.label(
+                            RichText::new("Ground Station")
+                                .color(if has_gs { TEXT_PRIMARY } else { TEXT_MUTED })
+                                .small(),
+                        );
+                    });
+                });
+            });
+
+        // ── Bottom Selected-Satellite Telemetry Strip ───────────────────────
+        if let Some(idx) = self.selected_satellite_index {
+            if let Some(sat) = self.satellites.get(idx).cloned() {
+                let (perigee, apogee) = get_orbital_altitude(&sat.elements);
+                let period = 1440.0 / sat.elements.mean_motion;
+                let age = sat.data_age_days();
+                let (age_color, age_label) = if sat.is_stale() {
+                    (STATUS_CRIT, format!("Stale ({:.1}d)", age))
+                } else if age > 1.5 {
+                    (STATUS_WARN, format!("Aging ({:.1}d)", age))
+                } else {
+                    (STATUS_OK, format!("Fresh ({:.1}d)", age))
+                };
+
+                egui::Panel::bottom("map_telemetry_bar")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(BG_PANEL)
+                            .inner_margin(Margin::symmetric(20, 10))
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&sat.name).color(TEXT_PRIMARY).strong());
+                            Self::neutral_pill(ui, &sat.orbit_type);
+
+                            ui.add_space(16.0);
+                            ui.separator();
+                            ui.add_space(16.0);
+
+                            Self::map_metric(ui, "NORAD", &sat.norad_id.to_string());
+                            ui.add_space(16.0);
+                            Self::map_metric(
+                                ui,
+                                "ALTITUDE",
+                                &format!("{:.0} × {:.0} km", perigee, apogee),
+                            );
+                            ui.add_space(16.0);
+                            Self::map_metric(
+                                ui,
+                                "INCLINATION",
+                                &format!("{:.2}°", sat.elements.inclination),
+                            );
+                            ui.add_space(16.0);
+                            Self::map_metric(ui, "PERIOD", &format!("{:.1} min", period));
+                            ui.add_space(16.0);
+
+                            ui.horizontal(|ui| {
+                                Self::status_dot(ui, age_color);
+                                ui.label(RichText::new(age_label).color(age_color).small());
+                            });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button(
+                                            RichText::new("Deselect").color(TEXT_SECONDARY),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_satellite_index = None;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+        }
+
+        // ── Main Map Canvas & Satellite Filter Bar ──────────────────────────
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(12, 14, 18))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ui, |ui| {
+                // Satellite Selector Pill Strip
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("TRACKING:").color(TEXT_MUTED).small());
+                    ui.add_space(4.0);
+
+                    if self.satellites.is_empty() {
+                        ui.label(
+                            RichText::new("No satellites tracked. Add one from the Dashboard.")
+                                .color(TEXT_SECONDARY)
+                                .small(),
+                        );
+                    } else {
+                        for (i, sat) in self.satellites.iter().enumerate() {
+                            let is_sel = self.selected_satellite_index == Some(i);
+                            let fill = if is_sel { BG_PILL } else { BG_SURFACE };
+                            let stroke_color = if is_sel {
+                                TEXT_PRIMARY
+                            } else {
+                                BORDER_SUBTLE
+                            };
+                            let text_color = if is_sel {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_SECONDARY
+                            };
+
+                            let btn = egui::Button::new(
+                                RichText::new(format!("{}  [{}]", sat.name, sat.orbit_type))
+                                    .color(text_color)
+                                    .small(),
+                            )
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0, stroke_color))
+                            .corner_radius(CornerRadius::same(6));
+
+                            if ui.add(btn).clicked() {
+                                // Clicking an already selected satellite deselects it
+                                self.selected_satellite_index =
+                                    if is_sel { None } else { Some(i) };
+                            }
+                        }
+
+                        if self.selected_satellite_index.is_some() {
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Clear").color(TEXT_MUTED).small(),
+                                    )
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                self.selected_satellite_index = None;
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Ground station (only if valid lat/lon are entered)
+                let station = match (self.user_lat.parse::<f64>(), self.user_lon.parse::<f64>()) {
+                    (Ok(lat), Ok(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => {
+                        Some((lat, lon))
+                    }
+                    _ => None,
+                };
+
+                // Framed Map Viewport
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        crate::world_map::show(
+                            ui,
+                            &self.satellites,
+                            &mut self.selected_satellite_index,
+                            station,
+                        );
+                    });
+            });
+    }
+
+    fn map_metric(ui: &mut egui::Ui, label: &str, value: &str) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(TEXT_MUTED).small());
+            ui.label(RichText::new(value).color(TEXT_PRIMARY).monospace().small());
+        });
+    }
+
     fn persist(&self) {
         let ground_station = match (self.user_lat.parse::<f64>(), self.user_lon.parse::<f64>()) {
             (Ok(lat_deg), Ok(lon_deg)) => Some(GroundStationSettings { lat_deg, lon_deg }),
@@ -168,7 +419,12 @@ impl TrackerApp {
             .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(7, 2))
             .show(ui, |ui| {
-                ui.label(RichText::new(text).color(TEXT_SECONDARY).monospace().small());
+                ui.label(
+                    RichText::new(text)
+                        .color(TEXT_SECONDARY)
+                        .monospace()
+                        .small(),
+                );
             });
     }
 
@@ -202,7 +458,12 @@ impl TrackerApp {
                 ui.label(RichText::new("IDENTITY").color(TEXT_MUTED).small());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&sat.name).color(TEXT_PRIMARY).size(16.0).strong());
+                    ui.label(
+                        RichText::new(&sat.name)
+                            .color(TEXT_PRIMARY)
+                            .size(16.0)
+                            .strong(),
+                    );
                     Self::neutral_pill(ui, &sat.orbit_type);
                 });
                 ui.add_space(6.0);
@@ -241,9 +502,21 @@ impl TrackerApp {
                     .num_columns(2)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        Self::kv_row(ui, "Inclination", format!("{:.4} deg", sat.elements.inclination));
-                        Self::kv_row(ui, "Eccentricity", format!("{:.6}", sat.elements.eccentricity));
-                        Self::kv_row(ui, "RAAN", format!("{:.4} deg", sat.elements.right_ascension));
+                        Self::kv_row(
+                            ui,
+                            "Inclination",
+                            format!("{:.4} deg", sat.elements.inclination),
+                        );
+                        Self::kv_row(
+                            ui,
+                            "Eccentricity",
+                            format!("{:.6}", sat.elements.eccentricity),
+                        );
+                        Self::kv_row(
+                            ui,
+                            "RAAN",
+                            format!("{:.4} deg", sat.elements.right_ascension),
+                        );
                         Self::kv_row(
                             ui,
                             "Arg of Perigee",
@@ -283,49 +556,61 @@ impl TrackerApp {
     }
 
     fn home_tile(ui: &mut egui::Ui, title: &str, desc: &str) -> bool {
-    let resp = Self::card_frame()
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_min_height(120.0);
-            ui.label(RichText::new(title).size(18.0).color(TEXT_PRIMARY).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(desc).color(TEXT_SECONDARY).small());
-        })
-        .response
-        .interact(egui::Sense::click());
+        let resp = Self::card_frame()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(120.0);
+                ui.label(RichText::new(title).size(18.0).color(TEXT_PRIMARY).strong());
+                ui.add_space(6.0);
+                ui.label(RichText::new(desc).color(TEXT_SECONDARY).small());
+            })
+            .response
+            .interact(egui::Sense::click());
 
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
     }
-    resp.clicked()
-}
 
-fn show_home(&mut self, ui: &mut egui::Ui) {
-    egui::CentralPanel::default()
-        .frame(
-            egui::Frame::new()
-                .fill(Color32::from_rgb(12, 14, 18))
-                .inner_margin(Margin::same(32)),
-        )
-        .show(ui, |ui| {
-            ui.label(RichText::new("CosmicWatcher").size(32.0).color(TEXT_PRIMARY).strong());
-            ui.label(RichText::new("What would you like to do?").color(TEXT_SECONDARY));
-            ui.add_space(24.0);
+    fn show_home(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(12, 14, 18))
+                    .inner_margin(Margin::same(32)),
+            )
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("CosmicWatcher")
+                        .size(32.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.label(RichText::new("What would you like to do?").color(TEXT_SECONDARY));
+                ui.add_space(24.0);
 
-            let tiles = [
-                ("Dashboard", "Tracked satellites, conjunction alerts, telemetry", Screen::Dashboard),
-                // more tiles go here
-            ];
-
-            ui.columns(3, |cols| {
-                for (i, (title, desc, target)) in tiles.iter().enumerate() {
-                    if Self::home_tile(&mut cols[i % 3], title, desc) {
-                        self.screen = *target;
+                let tiles = [
+                    (
+                        "Dashboard",
+                        "Tracked satellites, conjunction alerts, telemetry",
+                        Screen::Dashboard,
+                    ),
+                    (
+                        "World Map",
+                        "Live satellite paths on a flat map",
+                        Screen::Map,
+                    ),
+                ];
+                ui.columns(3, |cols| {
+                    for (i, (title, desc, target)) in tiles.iter().enumerate() {
+                        if Self::home_tile(&mut cols[i % 3], title, desc) {
+                            self.screen = *target;
+                        }
                     }
-                }
+                });
             });
-        });
-}
+    }
 }
 
 impl eframe::App for TrackerApp {
@@ -432,9 +717,16 @@ impl eframe::App for TrackerApp {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
 
-        if self.screen == Screen::Home {
-            self.show_home(ui);
-            return;
+        match self.screen {
+            Screen::Home => {
+                self.show_home(ui);
+                return;
+            }
+            Screen::Map => {
+                self.show_map_screen(ui);
+                return;
+            }
+            Screen::Dashboard => {}
         }
 
         // ── Top Command Bar ─────────────────────────────────────────────────
@@ -463,11 +755,9 @@ impl eframe::App for TrackerApp {
 
                     let add_enabled = !self.loading && !self.search_input.trim().is_empty();
                     ui.add_enabled_ui(add_enabled, |ui| {
-                        let add_btn = egui::Button::new(
-                            RichText::new("+ Add").color(TEXT_PRIMARY),
-                        )
-                        .fill(BG_SURFACE)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE));
+                        let add_btn = egui::Button::new(RichText::new("+ Add").color(TEXT_PRIMARY))
+                            .fill(BG_SURFACE)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE));
                         if ui.add_sized([74.0, 34.0], add_btn).clicked() {
                             self.try_add_satellite();
                         }
@@ -483,10 +773,8 @@ impl eframe::App for TrackerApp {
                         } else {
                             "Run Screening"
                         };
-                        let btn = egui::Button::new(
-                            RichText::new(label).color(BG_PANEL).strong(),
-                        )
-                        .fill(TEXT_PRIMARY);
+                        let btn = egui::Button::new(RichText::new(label).color(BG_PANEL).strong())
+                            .fill(TEXT_PRIMARY);
                         if ui.add_sized([132.0, 34.0], btn).clicked() {
                             self.start_screening();
                         }
@@ -498,7 +786,11 @@ impl eframe::App for TrackerApp {
                     ui.horizontal(|ui| {
                         if self.loading {
                             ui.spinner();
-                            ui.label(RichText::new("Fetching TLE data...").color(TEXT_SECONDARY).small());
+                            ui.label(
+                                RichText::new("Fetching TLE data...")
+                                    .color(TEXT_SECONDARY)
+                                    .small(),
+                            );
                         }
                         if let Some(err) = self.last_error.clone() {
                             Self::status_dot(ui, STATUS_CRIT);
@@ -553,7 +845,12 @@ impl eframe::App for TrackerApp {
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Screening issue").color(STATUS_WARN).small().strong());
+                            ui.label(
+                                RichText::new("Screening issue")
+                                    .color(STATUS_WARN)
+                                    .small()
+                                    .strong(),
+                            );
                             ui.label(RichText::new(err).color(TEXT_SECONDARY).small());
                         });
                     ui.add_space(10.0);

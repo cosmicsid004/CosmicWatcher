@@ -6,6 +6,7 @@ mod storage;
 mod app;
 mod ground_track;
 mod errors;
+mod world_map;
 
 use app::TrackerApp;
 use apis::fetch_satellite_with_retry;
